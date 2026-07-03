@@ -1,6 +1,7 @@
 import time
 import os
 import re
+import stat
 import sys
 
 import requests
@@ -79,7 +80,16 @@ class XianyuApis:
                 # 写回.env文件
                 with open(env_path, 'w', encoding='utf-8') as f:
                     f.write(new_env_content)
-                    
+
+                # .env 中含有完整的登录 Cookie，属于敏感凭据，
+                # 收紧权限为仅所有者可读写（0600），避免在共享主机
+                # 或挂载了工作目录的容器中被同宿主的其他用户读取。
+                # Windows 不支持 POSIX 权限位，忽略 chmod 错误。
+                try:
+                    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+                except OSError as chmod_err:
+                    logger.debug(f"无法收紧.env文件权限（可能是非POSIX系统）: {chmod_err}")
+
                 logger.debug("已更新.env文件中的COOKIES_STR")
             else:
                 logger.warning(".env文件中未找到COOKIES_STR配置项")
