@@ -12,6 +12,8 @@ from flask import (
     url_for,
 )
 
+from customer_service.repository import CustomerServiceRepository
+
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 EDITABLE_FIELDS = {
@@ -50,6 +52,7 @@ def create_memory_admin_app(repository: Any, token: str = "") -> Flask:
         static_url_path="/static",
     )
     access_token = str(token or "").strip()
+    metrics_repository = CustomerServiceRepository(repository.db_path)
 
     @app.before_request
     def require_token():
@@ -106,6 +109,7 @@ def create_memory_admin_app(repository: Any, token: str = "") -> Flask:
             page=page,
             per_page=per_page,
             total=total,
+            metrics=metrics_repository.get_operational_metrics(),
             access_token=request.args.get("token", ""),
         )
 

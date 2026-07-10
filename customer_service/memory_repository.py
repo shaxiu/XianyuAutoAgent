@@ -392,15 +392,40 @@ class MemoryRepository:
 
     def list_memory_usage(self, memory_id: int) -> List[Dict[str, Any]]:
         with self._connection() as connection:
-            rows = connection.execute(
-                """
-                SELECT id, memory_id, chat_id, reply_audit_id, used_at
-                FROM memory_usage
-                WHERE memory_id = ?
-                ORDER BY used_at ASC, id ASC
-                """,
-                (memory_id,),
-            ).fetchall()
+            try:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        usage.id,
+                        usage.memory_id,
+                        usage.chat_id,
+                        usage.reply_audit_id,
+                        usage.used_at,
+                        audits.action AS audit_action
+                    FROM memory_usage usage
+                    LEFT JOIN reply_audits audits
+                      ON audits.id = usage.reply_audit_id
+                    WHERE usage.memory_id = ?
+                    ORDER BY usage.used_at ASC, usage.id ASC
+                    """,
+                    (memory_id,),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = connection.execute(
+                    """
+                    SELECT
+                        id,
+                        memory_id,
+                        chat_id,
+                        reply_audit_id,
+                        used_at,
+                        NULL AS audit_action
+                    FROM memory_usage
+                    WHERE memory_id = ?
+                    ORDER BY used_at ASC, id ASC
+                    """,
+                    (memory_id,),
+                ).fetchall()
         return [dict(row) for row in rows]
 
     def find_active_conflicts(

@@ -71,6 +71,17 @@ h2 { font-size: 28px; }
 
 main { padding: 0 clamp(12px, 3vw, 48px) 64px; }
 
+.metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(110px, 1fr));
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.metrics-strip div { display: grid; gap: 2px; padding: 13px 16px; border-right: 1px solid var(--line); }
+.metrics-strip div:last-child { border-right: 0; }
+.metrics-strip strong { font: 700 22px/1.1 "SFMono-Regular", Consolas, monospace; }
+.metrics-strip span { color: var(--muted); font-size: 11px; }
+
 .filter-bar {
   display: grid;
   grid-template-columns: minmax(220px, 2fr) repeat(4, minmax(130px, 1fr)) auto auto;
@@ -153,6 +164,7 @@ code, .numeric { font-family: "SFMono-Regular", Consolas, monospace; }
 .usage-log p { color: var(--muted); }
 
 @media (max-width: 980px) {
+  .metrics-strip { grid-template-columns: repeat(5, minmax(100px, 1fr)); overflow-x: auto; }
   .filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .search-field { grid-column: 1 / -1; }
   .source-strip, .edit-grid, .detail-commands { grid-template-columns: 1fr; }

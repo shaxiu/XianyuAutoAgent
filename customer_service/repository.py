@@ -51,6 +51,13 @@ class CustomerServiceRepository:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS agent_metrics (
+                name TEXT PRIMARY KEY,
+                value INTEGER NOT NULL DEFAULT 0,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
         )
         with self._connection() as connection:
             with connection:
@@ -68,6 +75,16 @@ class CustomerServiceRepository:
                     (dedupe_key, chat_id),
                 )
                 claimed = cursor.rowcount == 1
+                if not claimed:
+                    connection.execute(
+                        """
+                        INSERT INTO agent_metrics (name, value)
+                        VALUES ('duplicate_skipped_count', 1)
+                        ON CONFLICT(name) DO UPDATE SET
+                            value = value + 1,
+                            updated_at = CURRENT_TIMESTAMP
+                        """
+                    )
         return claimed
 
     def load_state(self, chat_id: str, item_id: str) -> ConversationState:
@@ -172,6 +189,67 @@ class CustomerServiceRepository:
                 )
                 deleted_count = cursor.rowcount
         return deleted_count
+
+    def get_reply_audit(self, audit_id: int):
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM reply_audits WHERE id = ?",
+                (audit_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["knowledge_ids"] = json.loads(
+            result.pop("knowledge_ids_json")
+        )
+        result["memory_ids"] = json.loads(result.pop("memory_ids_json"))
+        return result
+
+    def get_operational_metrics(self, since_hours: int = 24):
+        hours = int(since_hours)
+        if hours <= 0:
+            raise ValueError("since_hours must be positive")
+        modifier = "-{} hours".format(hours)
+        with self._connection() as connection:
+            audit_counts = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS reply_count,
+                    SUM(CASE
+                        WHEN fallback_reason IS NOT NULL
+                         AND TRIM(fallback_reason) <> ''
+                        THEN 1 ELSE 0 END
+                    ) AS fallback_count,
+                    SUM(CASE WHEN model_attempts = 0 THEN 1 ELSE 0 END)
+                        AS zero_model_call_count,
+                    SUM(CASE WHEN memory_ids_json <> '[]' THEN 1 ELSE 0 END)
+                        AS memory_assisted_count
+                FROM reply_audits
+                WHERE created_at >= datetime('now', ?)
+                """,
+                (modifier,),
+            ).fetchone()
+            duplicate_row = connection.execute(
+                """
+                SELECT value
+                FROM agent_metrics
+                WHERE name = 'duplicate_skipped_count'
+                  AND updated_at >= datetime('now', ?)
+                """,
+                (modifier,),
+            ).fetchone()
+        return {
+            "reply_count": int(audit_counts["reply_count"] or 0),
+            "fallback_count": int(audit_counts["fallback_count"] or 0),
+            "zero_model_call_count": int(
+                audit_counts["zero_model_call_count"] or 0
+            ),
+            "memory_assisted_count": int(
+                audit_counts["memory_assisted_count"] or 0
+            ),
+            "duplicate_skipped_count": int(duplicate_row["value"])
+            if duplicate_row is not None else 0,
+        }
 
     def database_settings(self) -> Tuple[str, int]:
         with self._connection() as connection:

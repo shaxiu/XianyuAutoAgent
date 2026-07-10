@@ -21,6 +21,14 @@
   </header>
 
   <main>
+    <section class="metrics-strip" aria-label="最近二十四小时运营指标">
+      <div><strong>{{ metrics.reply_count }}</strong><span>自动回复</span></div>
+      <div><strong>{{ metrics.fallback_count }}</strong><span>兜底回复</span></div>
+      <div><strong>{{ metrics.zero_model_call_count }}</strong><span>零模型调用</span></div>
+      <div><strong>{{ metrics.memory_assisted_count }}</strong><span>记忆辅助</span></div>
+      <div><strong>{{ metrics.duplicate_skipped_count }}</strong><span>重复拦截</span></div>
+    </section>
+
     <form class="filter-bar" method="get" action="{{ url_for('memories') }}">
       {% if access_token %}<input type="hidden" name="token" value="{{ access_token }}">{% endif %}
       <label class="search-field">
@@ -131,7 +139,7 @@
 
       <div class="usage-log">
         <h3>使用记录</h3>
-        {% if usage %}<ul>{% for row in usage %}<li><time>{{ row.used_at }}</time><span>{{ row.chat_mask }}</span><span>audit {{ row.reply_audit_id or '—' }}</span></li>{% endfor %}</ul>
+        {% if usage %}<ul>{% for row in usage %}<li><time>{{ row.used_at }}</time><span>{{ row.chat_mask }}</span><span>{{ row.audit_action or '未知动作' }} · audit {{ row.reply_audit_id or '—' }}</span></li>{% endfor %}</ul>
         {% else %}<p>尚未用于自动回复。</p>{% endif %}
       </div>
     </section>
