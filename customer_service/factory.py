@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
+from course_knowledge import CourseKnowledgeIndex
+from customer_service.course_library import CourseLibrary
 from customer_service.llm_json import JSONChatClient
 from customer_service.manual_learning import ManualLearningQueue, MemoryDistiller
 from customer_service.memory_repository import MemoryRepository
@@ -20,20 +22,38 @@ class AgentV2Components:
 
 
 class CombinedEvidenceProvider:
-    def __init__(self, memory_retriever: MemoryRetriever) -> None:
+    def __init__(
+        self,
+        memory_retriever: MemoryRetriever,
+        course_library: CourseLibrary = None,
+    ) -> None:
         self.memory_retriever = memory_retriever
+        self.course_library = course_library
 
     def search(self, request: Any, state: Any) -> Dict[str, Any]:
+        if self.course_library is not None:
+            knowledge = self.course_library.retrieve(
+                item_id=request.item_id or state.item_id,
+                item_desc=request.item_desc,
+                query=request.user_msg,
+            )
+            course_key = knowledge.course_key or state.course_key or request.course_key
+        else:
+            knowledge = None
+            course_key = state.course_key or request.course_key
         result = self.memory_retriever.retrieve(
             item_id=request.item_id or state.item_id,
-            course_key=state.course_key or request.course_key,
+            course_key=course_key,
             query=request.user_msg,
         )
         return {
-            "knowledge_text": "",
+            "knowledge_text": knowledge.text if knowledge is not None else "",
             "memory_text": result.text,
-            "knowledge_ids": [],
+            "knowledge_ids": (
+                knowledge.knowledge_ids if knowledge is not None else []
+            ),
             "memory_ids": result.memory_ids,
+            "course_key": course_key,
         }
 
 
@@ -55,6 +75,19 @@ def create_agent_v2_components(
 ) -> AgentV2Components:
     resolved_repository = repository or create_customer_service_repository()
     memory_repository = MemoryRepository(resolved_repository.db_path)
+    knowledge_dir = os.getenv("COURSE_KNOWLEDGE_DIR", "data/knowledge")
+    fallback_index = CourseKnowledgeIndex(
+        md_path=os.getenv("COURSE_KNOWLEDGE_PATH", "data/course_knowledge.md"),
+        db_path=os.getenv(
+            "COURSE_KNOWLEDGE_DB_PATH",
+            "data/course_knowledge_index.db",
+        ),
+    )
+    course_library = CourseLibrary(
+        knowledge_dir=knowledge_dir,
+        db_path=resolved_repository.db_path,
+        fallback_index=fallback_index,
+    )
     planner_client = JSONChatClient(
         client=client,
         model=os.getenv("MODEL_NAME", "qwen-max"),
@@ -69,7 +102,8 @@ def create_agent_v2_components(
         repository=resolved_repository,
         planner=planner,
         evidence_provider=CombinedEvidenceProvider(
-            MemoryRetriever(memory_repository)
+            MemoryRetriever(memory_repository),
+            course_library=course_library,
         ),
         memory_repository=memory_repository,
     )

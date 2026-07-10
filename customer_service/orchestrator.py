@@ -57,6 +57,9 @@ class CustomerServiceOrchestrator:
             evidence = self.evidence_provider.search(request, state)
             if not isinstance(evidence, dict):
                 raise ValueError("evidence provider must return a dict")
+            resolved_course_key = evidence.get("course_key")
+            if resolved_course_key:
+                state.course_key = str(resolved_course_key)
             decision = self.planner.plan(
                 user_msg=request.user_msg,
                 item_desc=request.item_desc,
