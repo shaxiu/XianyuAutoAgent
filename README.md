@@ -56,11 +56,11 @@
 ### 安装步骤
 ```bash
 1. 克隆仓库
-git clone https://github.com/shaxiu/XianyuAutoAgent.git
+git clone https://github.com/MonsterQiu/XianyuAutoAgent.git
 cd XianyuAutoAgent
 
 2. 安装依赖
-pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 
 3. 配置环境变量
 创建一个 `.env` 文件，包含以下内容，也可直接重命名 `.env.example` ：
@@ -83,7 +83,7 @@ COOKIES_STR自行在闲鱼网页端获取cookies(网页端F12打开控制台，�
 
 运行主程序：
 ```bash
-python main.py
+python3 main.py
 ```
 
 ### 智能课程客服 Agent V2
@@ -93,8 +93,8 @@ V2 使用“确定性策略 + 会话状态 + 课程 Markdown + 人工记忆”�
 先运行离线黄金回放：
 
 ```bash
-python scripts/replay_conversations.py --fixture tests/fixtures/golden_conversations.json
-python scripts/replay_conversations.py --db data/chat_history.db --limit 50
+python3 scripts/replay_conversations.py --fixture tests/fixtures/golden_conversations.json
+python3 scripts/replay_conversations.py --db data/chat_history.db --limit 50
 ```
 
 回放结果确认后，在 `.env` 中开启并启动主程序：
@@ -105,17 +105,26 @@ CHAT_DB_PATH=data/chat_history.db
 ```
 
 ```bash
-python main.py
+python3 main.py
 ```
+
+开启 V2 后只初始化 `customer_service/prompt.txt` 对应的统一客服链路，不再加载旧版分类、价格、技术和售后 Agent；将开关改回 `False` 才会启用旧链路。
 
 启动本地记忆管理页：
 
 ```bash
-python memory_admin.py
+python3 memory_admin.py
 # 浏览器访问 http://127.0.0.1:8765/memories
 ```
 
-课程资料按课程放入 `data/knowledge/courses/*.md`。字段和正文结构见 `data/knowledge/course_catalog.md`。完整配置、审核、回退和指标说明见 [Agent V2 运维手册](docs/agent_v2_operations.md)。
+课程资料按课程放入 `data/knowledge/courses/*.md`，字段和正文结构见 `data/knowledge/course_catalog.md`；兼容的旧课程总库仍可通过 `COURSE_KNOWLEDGE_PATH` 指向。人工接管后提炼出的记忆保存在 `CHAT_DB_PATH` 对应的 SQLite 数据库，可在记忆管理页审核。完整配置、审核、回退和指标说明见 [Agent V2 运维手册](docs/agent_v2_operations.md)。
+
+也可以构建并运行当前仓库代码，而不是拉取上游镜像：
+
+```bash
+docker compose up -d --build
+docker compose logs -f xianyu-auto-agent
+```
 
 ### 自定义提示词
 

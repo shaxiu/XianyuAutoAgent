@@ -1,7 +1,10 @@
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+import memory_admin
 from customer_service.admin import create_memory_admin_app, validate_admin_bind
 from customer_service.memory_models import AgentMemory
 from customer_service.memory_repository import MemoryRepository
@@ -189,6 +192,23 @@ class MemoryAdminTest(unittest.TestCase):
         static_response = client.get("/static/memories.css")
         self.assertEqual(static_response.status_code, 200)
         static_response.close()
+
+    def test_runtime_config_loads_dotenv_file(self):
+        env_path = Path(self.tmpdir.name) / ".env"
+        configured_db = Path(self.tmpdir.name) / "configured.db"
+        env_path.write_text(
+            "AGENT_V2_ENABLED=True\n"
+            "CHAT_DB_PATH={}\n"
+            "MEMORY_ADMIN_PORT=9876\n".format(configured_db),
+            encoding="utf-8",
+        )
+
+        with patch.dict(os.environ, {}, clear=True):
+            config = memory_admin.load_runtime_config(str(env_path))
+
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.chat_db_path, str(configured_db))
+        self.assertEqual(config.memory_admin_port, 9876)
 
 
 if __name__ == "__main__":

@@ -98,6 +98,14 @@ class AgentV2ConfigurationTest(unittest.TestCase):
         self.assertIn("!data/knowledge/**", dockerignore)
         self.assertIn("!prompts/*.txt", dockerignore)
 
+    def test_compose_builds_this_checkout_instead_of_upstream_image(self):
+        compose = Path("docker-compose.yml").read_text(encoding="utf-8")
+
+        self.assertNotIn("\x00", compose)
+        self.assertIn("build: .", compose)
+        self.assertIn("image: monsterqiu/xianyu-auto-agent:agent-v2", compose)
+        self.assertNotIn("shaxiu/", compose)
+
 
 if __name__ == "__main__":
     unittest.main()

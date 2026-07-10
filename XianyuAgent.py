@@ -1,6 +1,6 @@
 import re
 import json
-from typing import List, Dict
+from typing import Any, Optional
 import os
 from openai import OpenAI
 from loguru import logger
@@ -12,19 +12,22 @@ from customer_service.models import ReplyRequest
 
 
 class XianyuReplyBot:
-    def __init__(self, agent_v2_config: AgentV2Config = None):
-        # 初始化OpenAI客户端
+    def __init__(self, agent_v2_config: Optional[AgentV2Config] = None):
         self.client = OpenAI(
             api_key=os.getenv("API_KEY"),
             base_url=os.getenv("MODEL_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         )
-        self._init_system_prompts()
-        self._init_agents()
-        self.router = IntentRouter(self.agents['classify'])
-        self.last_intent = None  # 记录最后一次意图
+        self.last_intent = None
         self.last_decision = None
         self.agent_v2_config = agent_v2_config or AgentV2Config.from_env()
         self.agent_v2_enabled = self.agent_v2_config.enabled
+        self.agents = {}
+        self.router = None
+        self.classify_prompt = ""
+        self.price_prompt = ""
+        self.tech_prompt = ""
+        self.default_prompt = ""
+        self.aftersale_prompt = ""
         self.customer_service_orchestrator = None
         self.manual_learning_queue = None
         self.memory_distiller = None
@@ -36,6 +39,10 @@ class XianyuReplyBot:
             self.customer_service_orchestrator = components.orchestrator
             self.manual_learning_queue = components.manual_learning_queue
             self.memory_distiller = components.memory_distiller
+        else:
+            self._init_system_prompts()
+            self._init_agents()
+            self.router = IntentRouter(self.agents['classify'])
 
 
     def _init_agents(self):
@@ -89,7 +96,7 @@ class XianyuReplyBot:
         blocked_phrases = ["微信", "QQ", "支付宝", "银行卡", "线下"]
         return "[安全提醒]请通过平台沟通" if any(p in text for p in blocked_phrases) else text
 
-    def format_history(self, context: List[Dict]) -> str:
+    def format_history(self, context: list[dict[str, Any]]) -> str:
         """格式化对话历史，返回完整的对话记录"""
         # 过滤掉系统消息，只保留用户和助手的对话
         user_assistant_msgs = [msg for msg in context if msg['role'] in ['user', 'assistant']]
@@ -99,11 +106,11 @@ class XianyuReplyBot:
         self,
         user_msg: str,
         item_desc: str,
-        context: List[Dict],
+        context: list[dict[str, Any]],
         after_sale: bool = False,
         chat_id: str = "",
         item_id: str = "",
-        course_key: str = None,
+        course_key: Optional[str] = None,
     ) -> str:
         """生成回复主流程"""
         if getattr(self, "agent_v2_enabled", False):
@@ -116,7 +123,10 @@ class XianyuReplyBot:
                 item_id=item_id,
                 course_key=course_key,
             )
-            decision = self.customer_service_orchestrator.generate(request)
+            orchestrator = self.customer_service_orchestrator
+            if orchestrator is None:
+                raise RuntimeError("Agent V2 orchestrator is not initialized")
+            decision = orchestrator.generate(request)
             self.last_intent = decision.signal.value
             self.last_decision = decision
             return self._safe_filter(decision.customer_text())
@@ -128,7 +138,10 @@ class XianyuReplyBot:
         # logger.debug(f'对话历史: {formatted_context}')
         
         # 1. 路由决策
-        detected_intent = self.router.detect(user_msg, item_desc, formatted_context)
+        router = self.router
+        if router is None:
+            raise RuntimeError("legacy intent router is not initialized")
+        detected_intent = router.detect(user_msg, item_desc, formatted_context)
 
 
 
@@ -166,7 +179,7 @@ class XianyuReplyBot:
             bargain_count=bargain_count
         )
     
-    def _extract_bargain_count(self, context: List[Dict]) -> int:
+    def _extract_bargain_count(self, context: list[dict[str, Any]]) -> int:
         """
         从上下文中提取议价次数信息
         
@@ -199,7 +212,7 @@ class XianyuReplyBot:
         self,
         chat_id: str,
         item_id: str,
-        context: List[Dict],
+        context: list[dict[str, Any]],
         seller_reply: str,
     ):
         customer_messages = extract_open_customer_turn(context)
@@ -233,7 +246,10 @@ class XianyuReplyBot:
         )
 
     def process_pending_memories(self, limit: int = 5):
-        return self.memory_distiller.process_ready_jobs(limit=limit)
+        distiller = self.memory_distiller
+        if distiller is None:
+            raise RuntimeError("Agent V2 memory distiller is not initialized")
+        return distiller.process_ready_jobs(limit=limit)
 
 
 class IntentRouter:
@@ -305,18 +321,32 @@ class BaseAgent:
         response = self._call_llm(messages)
         return self._polish_response(self.safety_filter(response))
 
-    def _build_messages(self, user_msg: str, item_desc: str, context: str) -> List[Dict]:
+    def _build_messages(
+        self,
+        user_msg: str,
+        item_desc: str,
+        context: str,
+    ) -> list[dict[str, Any]]:
         """构建消息链"""
         return [
             {"role": "system", "content": f"【商品信息】{item_desc}\n【你与客户对话历史】{context}\n{self.system_prompt}"},
             {"role": "user", "content": user_msg}
         ]
 
-    def _call_llm(self, messages: List[Dict], temperature: float = 0.4) -> str:
+    def _call_llm(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.4,
+    ) -> str:
         """调用大模型"""
         return self._create_chat_completion(messages, temperature=temperature)
 
-    def _create_chat_completion(self, messages: List[Dict], temperature: float = 0.4, extra_body=None) -> str:
+    def _create_chat_completion(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.4,
+        extra_body=None,
+    ) -> str:
         """调用大模型并兼容不同中转接口的返回格式"""
         try:
             request_kwargs = {
@@ -425,10 +455,7 @@ class BaseAgent:
 
     def _polish_response(self, text: str) -> str:
         """清理模型偶发的别扭客服话术。"""
-        if text is None:
-            return ""
-
-        polished = str(text).strip()
+        polished = text.strip()
         replacements = {
             "哦您": "哦",
             "呀您": "呀",
@@ -494,23 +521,19 @@ class TechAgent(BaseAgent):
 class AfterSaleAgent(BaseAgent):
     """已购用户售后处理Agent"""
 
-    def _call_llm(self, messages: List[Dict], *args) -> str:
-        response = super()._call_llm(messages, temperature=0.4)
-        return response
-
 
 class ClassifyAgent(BaseAgent):
     """意图识别Agent"""
-
-    def generate(self, **args) -> str:
-        response = super().generate(**args)
-        return response
 
 
 class DefaultAgent(BaseAgent):
     """默认处理Agent"""
 
-    def _call_llm(self, messages: List[Dict], *args) -> str:
+    def _call_llm(
+        self,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.4,
+    ) -> str:
         """限制默认回复长度"""
-        response = super()._call_llm(messages, temperature=0.7)
-        return response
+        del temperature
+        return super()._call_llm(messages, temperature=0.7)

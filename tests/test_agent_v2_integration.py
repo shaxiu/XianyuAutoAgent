@@ -1,5 +1,8 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from customer_service.factory import AgentV2Config
 from customer_service.models import ReplyDecision
 from XianyuAgent import XianyuReplyBot
 
@@ -44,6 +47,42 @@ class FakeRouter:
 
 
 class AgentV2IntegrationTest(unittest.TestCase):
+    def test_enabled_v2_does_not_initialize_legacy_prompts_or_agents(self):
+        config = AgentV2Config.from_env({"AGENT_V2_ENABLED": "True"})
+        components = SimpleNamespace(
+            orchestrator=FakeOrchestrator(),
+            manual_learning_queue=object(),
+            memory_distiller=object(),
+        )
+
+        def set_legacy_agents(instance):
+            instance.agents = {"classify": object()}
+
+        with (
+            patch("XianyuAgent.OpenAI", return_value=object()),
+            patch(
+                "XianyuAgent.create_agent_v2_components",
+                return_value=components,
+            ),
+            patch.object(
+                XianyuReplyBot,
+                "_init_system_prompts",
+                autospec=True,
+            ) as load_prompts,
+            patch.object(
+                XianyuReplyBot,
+                "_init_agents",
+                autospec=True,
+                side_effect=set_legacy_agents,
+            ) as init_agents,
+        ):
+            bot = XianyuReplyBot(agent_v2_config=config)
+
+        load_prompts.assert_not_called()
+        init_agents.assert_not_called()
+        self.assertEqual(bot.agents, {})
+        self.assertIsNone(bot.router)
+
     def test_enabled_v2_builds_scoped_request_and_returns_decision_text(self):
         bot = XianyuReplyBot.__new__(XianyuReplyBot)
         bot.agent_v2_enabled = True
