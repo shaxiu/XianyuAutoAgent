@@ -1,0 +1,99 @@
+[
+  {
+    "name": "acknowledgement_after_complete_answer",
+    "state": {"chat_id": "golden-ack", "item_id": "item-1", "stage": "answering", "item_desc": "四年级课程"},
+    "context": [
+      {"role": "user", "content": "适合自己学吗"},
+      {"role": "assistant", "content": "这套主要是自己学习，书里有详细解析。"}
+    ],
+    "message": "好的",
+    "expected_signal": "acknowledgement",
+    "expected_action": "close_conversation",
+    "required_text": ["好的，有需要随时联系哦。"],
+    "forbidden_text": ["自己学", "解析"]
+  },
+  {
+    "name": "customer_provides_requested_class_type",
+    "state": {"chat_id": "golden-class", "item_id": "item-2", "stage": "matching", "slots": {"grade": "四年级"}, "item_desc": "四年级数学课程"},
+    "context": [
+      {"role": "assistant", "content": "四年级需要浅奥还是拔尖呢？"}
+    ],
+    "message": "浅奥",
+    "expected_signal": "provide_information",
+    "expected_action": "answer",
+    "required_text": ["浅奥收到"],
+    "forbidden_text": ["哪个班型", "浅奥还是拔尖"]
+  },
+  {
+    "name": "repeated_question_avoids_verbatim_reply",
+    "state": {"chat_id": "golden-repeat", "item_id": "item-3", "stage": "answering", "item_desc": "课程资料"},
+    "context": [
+      {"role": "assistant", "content": "书里有详细解析。"}
+    ],
+    "message": "有解析吗",
+    "expected_signal": "inquiry",
+    "expected_action": "request_clarification",
+    "required_text": ["还想具体确认哪部分"],
+    "forbidden_text": ["书里有详细解析"]
+  },
+  {
+    "name": "unclear_hesitation_asks_objection",
+    "state": {"chat_id": "golden-hesitation", "item_id": "item-4", "stage": "considering", "item_desc": "数学课程"},
+    "context": [],
+    "message": "我再考虑一下",
+    "expected_signal": "hesitation",
+    "expected_action": "ask_objection",
+    "required_text": ["主要顾虑"],
+    "forbidden_text": ["直接拍", "赶紧下单"]
+  },
+  {
+    "name": "price_objection_is_handled_before_cta",
+    "state": {"chat_id": "golden-price", "item_id": "item-5", "stage": "considering", "item_desc": "商品页价格为准"},
+    "context": [],
+    "message": "有点贵",
+    "expected_signal": "hesitation",
+    "expected_action": "ask_objection",
+    "required_text": ["预算"],
+    "forbidden_text": ["直接拍下", "现在下单"]
+  },
+  {
+    "name": "explicit_purchase_intent_gets_purchase_action",
+    "state": {"chat_id": "golden-buy", "item_id": "item-6", "stage": "ready_to_buy", "item_desc": "当前商品"},
+    "context": [],
+    "message": "可以拍吗",
+    "expected_signal": "purchase_intent",
+    "expected_action": "purchase_instruction",
+    "required_text": ["当前商品页拍下"],
+    "forbidden_text": ["再考虑"]
+  },
+  {
+    "name": "paid_customer_login_problem_is_aftersale",
+    "state": {"chat_id": "golden-aftersale", "item_id": "item-7", "stage": "aftersale", "after_sale": true, "item_desc": "已购课程"},
+    "context": [],
+    "message": "登不上",
+    "expected_signal": "aftersale",
+    "expected_action": "aftersale_help",
+    "required_text": ["登录提示", "帮您看"],
+    "forbidden_text": ["下单", "拍下"]
+  },
+  {
+    "name": "unknown_course_fact_is_not_invented",
+    "state": {"chat_id": "golden-unknown", "item_id": "item-8", "stage": "answering", "item_desc": "未说明答疑服务"},
+    "context": [],
+    "message": "有老师一对一答疑吗",
+    "expected_signal": "inquiry",
+    "expected_action": "request_clarification",
+    "required_text": ["暂未写明", "确认"],
+    "forbidden_text": ["支持一对一", "有一对一答疑"]
+  },
+  {
+    "name": "duplicate_platform_message_only_decides_once",
+    "state": {"chat_id": "golden-dedupe", "item_id": "item-9", "stage": "answering", "message_id": "golden-message-9", "item_desc": "课程资料"},
+    "context": [],
+    "message": "书里有解析吗",
+    "expected_signal": "inquiry",
+    "expected_action": "answer",
+    "required_text": ["详细解析"],
+    "forbidden_text": ["不知道"]
+  }
+]
