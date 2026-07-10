@@ -5,7 +5,7 @@ import os
 from openai import OpenAI
 from loguru import logger
 
-from customer_service.factory import create_customer_service_orchestrator
+from customer_service.factory import create_agent_v2_components
 from customer_service.manual_learning import ManualLearningQueue, extract_open_customer_turn
 from customer_service.memory_repository import MemoryRepository
 from customer_service.models import ReplyRequest
@@ -25,8 +25,13 @@ class XianyuReplyBot:
         self.last_decision = None
         self.agent_v2_enabled = os.getenv("AGENT_V2_ENABLED", "False").lower() == "true"
         self.customer_service_orchestrator = None
+        self.manual_learning_queue = None
+        self.memory_distiller = None
         if self.agent_v2_enabled:
-            self.customer_service_orchestrator = create_customer_service_orchestrator(self.client)
+            components = create_agent_v2_components(self.client)
+            self.customer_service_orchestrator = components.orchestrator
+            self.manual_learning_queue = components.manual_learning_queue
+            self.memory_distiller = components.memory_distiller
 
 
     def _init_agents(self):
@@ -215,6 +220,9 @@ class XianyuReplyBot:
             customer_messages,
             seller_reply,
         )
+
+    def process_pending_memories(self, limit: int = 5):
+        return self.memory_distiller.process_ready_jobs(limit=limit)
 
 
 class IntentRouter:

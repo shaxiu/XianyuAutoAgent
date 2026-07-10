@@ -48,6 +48,7 @@ class XianyuLive:
         self.last_token_refresh_time = 0
         self.current_token = None
         self.token_refresh_task = None
+        self.memory_learning_task = None
         self.connection_restart_flag = False  # 连接重启标志
         
         # 人工接管相关配置
@@ -1369,6 +1370,33 @@ class XianyuLive:
             logger.error(f"处理心跳响应出错: {e}")
         return False
 
+    async def process_memory_learning_once(self):
+        if not getattr(bot, "agent_v2_enabled", False):
+            return 0
+        return await asyncio.to_thread(bot.process_pending_memories, 5)
+
+    async def memory_learning_loop(self):
+        while True:
+            try:
+                processed = await self.process_memory_learning_once()
+                await asyncio.sleep(2 if processed else 5)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.error(f"人工记忆学习循环失败: {error}")
+                await asyncio.sleep(5)
+
+    def start_memory_learning_task(self):
+        if not getattr(bot, "agent_v2_enabled", False):
+            return None
+        current_task = getattr(self, "memory_learning_task", None)
+        if current_task is not None and not current_task.done():
+            return current_task
+        self.memory_learning_task = asyncio.create_task(
+            self.memory_learning_loop()
+        )
+        return self.memory_learning_task
+
     async def main(self):
         while True:
             try:
@@ -1400,6 +1428,9 @@ class XianyuLive:
                     
                     # 启动token刷新任务
                     self.token_refresh_task = asyncio.create_task(self.token_refresh_loop())
+
+                    # V2 开启时启动持久化人工记忆学习任务
+                    self.start_memory_learning_task()
                     
                     async for message in websocket:
                         try:
@@ -1459,6 +1490,14 @@ class XianyuLive:
                         await self.token_refresh_task
                     except asyncio.CancelledError:
                         pass
+
+                if self.memory_learning_task:
+                    self.memory_learning_task.cancel()
+                    try:
+                        await self.memory_learning_task
+                    except asyncio.CancelledError:
+                        pass
+                    self.memory_learning_task = None
                 
                 # 如果是主动重启，立即重连；否则等待5秒
                 if self.connection_restart_flag:
