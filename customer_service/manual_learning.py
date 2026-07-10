@@ -60,6 +60,26 @@ class ManualLearningQueue:
             quiet_seconds=self.quiet_seconds,
         )
 
+    def capture_continuation(
+        self,
+        chat_id: str,
+        item_id: str,
+        course_key: Optional[str],
+        seller_reply: str,
+        now: datetime = None,
+    ) -> Optional[int]:
+        normalized_reply = str(seller_reply or "").strip()
+        if not normalized_reply:
+            return None
+        return self.repository.append_learning_job_fragment(
+            chat_id=str(chat_id),
+            item_id=str(item_id),
+            course_key=course_key,
+            seller_fragment=normalized_reply,
+            now=now or datetime.utcnow(),
+            quiet_seconds=self.quiet_seconds,
+        )
+
 
 PHONE_PATTERN = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 URL_PATTERN = re.compile(r"https?://[^\s]+", flags=re.IGNORECASE)
@@ -181,6 +201,9 @@ class MemoryDistiller:
             and not contains_sensitive
         ):
             status = "active"
+        scope = distilled["scope"]
+        if scope == "course" and not job.course_key:
+            scope = "item"
 
         return AgentMemory(
             course_key=job.course_key,
@@ -195,7 +218,7 @@ class MemoryDistiller:
             conditions=distilled["conditions"],
             strategy=strategy,
             reference_reply=reference_reply,
-            scope=distilled["scope"],
+            scope=scope,
             volatility=distilled["volatility"],
             status=status,
             confidence=distilled["confidence"],

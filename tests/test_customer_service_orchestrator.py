@@ -273,6 +273,47 @@ class CustomerServiceOrchestratorTest(unittest.TestCase):
 
         self.assertEqual(planner.calls[0]["state"].stage, SalesStage.AFTERSALE)
 
+    def test_model_state_updates_cannot_override_trusted_course_or_cta_time(self):
+        planner = FakePlanner(decision=answer_decision(state_updates={
+            "course_key": "invented-course",
+            "last_action": "soft_call_to_action",
+            "last_cta_at": "2099-01-01T00:00:00+00:00",
+        }))
+        evidence_provider = FakeEvidenceProvider(evidence={
+            "knowledge_text": "课程资料说明：书里有详细解析。",
+            "memory_text": "",
+            "knowledge_ids": ["course:test:materials"],
+            "memory_ids": [7],
+            "course_key": "trusted-course",
+        })
+        orchestrator = self.build_orchestrator(planner, evidence_provider)
+
+        orchestrator.generate(
+            ReplyRequest("有解析吗", "商品", [], False, "chat1", "item1")
+        )
+
+        state = self.repository.load_state("chat1", "item1")
+        self.assertEqual(state.course_key, "trusted-course")
+        self.assertEqual(state.last_action, ReplyAction.ANSWER)
+        self.assertIsNone(state.last_cta_at)
+
+    def test_after_sale_request_cannot_be_turned_into_purchase_promotion(self):
+        planner = FakePlanner(decision=answer_decision(
+            signal="purchase_intent",
+            stage="ready_to_buy",
+            action="purchase_instruction",
+            answer="直接拍下就可以。",
+        ))
+        orchestrator = self.build_orchestrator(planner)
+
+        decision = orchestrator.generate(
+            ReplyRequest("登不上", "商品", [], True, "chat1", "item1")
+        )
+
+        self.assertEqual(decision.action, ReplyAction.AFTERSALE_HELP)
+        self.assertNotIn("拍下", decision.customer_text())
+        self.assertIn("after-sale request", self.latest_audit()["fallback_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

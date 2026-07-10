@@ -118,6 +118,13 @@ class AgentMemoryRepositoryTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.repository.insert_memory(make_memory(**{field: value}))
 
+    def test_course_scope_requires_a_course_key(self):
+        with self.assertRaises(ValueError):
+            self.repository.insert_memory(make_memory(
+                course_key=None,
+                scope="course",
+            ))
+
 
 if __name__ == "__main__":
     unittest.main()

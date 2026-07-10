@@ -549,6 +549,56 @@ class MemoryRepository:
             return None
         return self._row_to_learning_job(row)
 
+    def append_learning_job_fragment(
+        self,
+        chat_id: str,
+        item_id: str,
+        course_key: Optional[str],
+        seller_fragment: str,
+        now: datetime,
+        quiet_seconds: int,
+    ) -> Optional[int]:
+        now_value = self._database_datetime(now)
+        now_text = self._datetime_text(now_value)
+        with self._connection() as connection:
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT *
+                    FROM manual_learning_jobs
+                    WHERE chat_id = ?
+                      AND item_id = ?
+                      AND status = 'collecting'
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (chat_id, item_id),
+                ).fetchone()
+                if row is None:
+                    return None
+                updated_at = datetime.fromisoformat(row["updated_at"])
+                elapsed = now_value - updated_at
+                if not 0 <= elapsed.total_seconds() <= int(quiet_seconds):
+                    return None
+                fragments = json.loads(row["seller_fragments_json"])
+                fragments.append(seller_fragment)
+                connection.execute(
+                    """
+                    UPDATE manual_learning_jobs
+                    SET course_key = COALESCE(course_key, ?),
+                        seller_fragments_json = ?,
+                        updated_at = ?
+                    WHERE id = ? AND status = 'collecting'
+                    """,
+                    (
+                        course_key,
+                        json.dumps(fragments, ensure_ascii=False),
+                        now_text,
+                        row["id"],
+                    ),
+                )
+                return int(row["id"])
+
     def claim_ready_learning_jobs(
         self,
         now: datetime,
@@ -764,6 +814,8 @@ class MemoryRepository:
             memory.memory_kind,
             self.VALID_MEMORY_KINDS,
         )
+        if memory.scope == "course" and not str(memory.course_key or "").strip():
+            raise ValueError("course-scoped memory requires course_key")
 
     @staticmethod
     def _validate_choice(field_name: str, value: str, allowed: set) -> None:

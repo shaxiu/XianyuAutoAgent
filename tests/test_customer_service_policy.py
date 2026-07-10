@@ -58,6 +58,31 @@ class CustomerServicePolicyTest(unittest.TestCase):
         self.assertEqual(decision.stage, SalesStage.CONSIDERING)
         self.assertIn("主要顾虑哪方面", decision.customer_text())
 
+    def test_purchase_fallback_only_asks_for_missing_selection(self):
+        state = ConversationState(
+            "chat1",
+            "item1",
+            slots={"grade": "四年级"},
+        )
+
+        decision = fallback_decision(ConversationSignal.PURCHASE_INTENT, state)
+
+        self.assertEqual(decision.action, ReplyAction.ASK_MISSING_INFORMATION)
+        self.assertIn("班型", decision.customer_text())
+        self.assertNotIn("年级和班型", decision.customer_text())
+
+    def test_purchase_fallback_gives_instruction_when_selection_is_known(self):
+        state = ConversationState(
+            "chat1",
+            "item1",
+            slots={"grade": "四年级", "class_type": "浅奥"},
+        )
+
+        decision = fallback_decision(ConversationSignal.PURCHASE_INTENT, state)
+
+        self.assertEqual(decision.action, ReplyAction.PURCHASE_INSTRUCTION)
+        self.assertIn("当前商品页拍下", decision.customer_text())
+
     def test_soft_cta_has_five_minute_cooldown(self):
         now = datetime(2026, 7, 10, 12, 0, 0)
         state = ConversationState("chat1", "item1")

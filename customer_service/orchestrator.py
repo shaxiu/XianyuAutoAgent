@@ -113,6 +113,25 @@ class CustomerServiceOrchestrator:
                 "unknown memory IDs: {}".format(sorted(unknown_memory_ids))
             )
 
+        protected_state_fields = {"course_key", "last_action", "last_cta_at"}
+        if protected_state_fields.intersection(decision.state_updates):
+            safe_updates = {
+                key: value
+                for key, value in decision.state_updates.items()
+                if key not in protected_state_fields
+            }
+            decision = ReplyDecision(
+                signal=decision.signal,
+                stage=decision.stage,
+                action=decision.action,
+                answer=decision.answer,
+                follow_up=decision.follow_up,
+                state_updates=safe_updates,
+                knowledge_ids=decision.knowledge_ids,
+                memory_ids=decision.memory_ids,
+                confidence=decision.confidence,
+            )
+
         if decision.action == ReplyAction.PURCHASE_INSTRUCTION:
             if (
                 decision.signal != ConversationSignal.PURCHASE_INTENT
@@ -121,6 +140,12 @@ class CustomerServiceOrchestrator:
                 raise ValueError(
                     "purchase instruction requires purchase intent or ready-to-buy stage"
                 )
+
+        if request.after_sale and decision.action in (
+            ReplyAction.SOFT_CALL_TO_ACTION,
+            ReplyAction.PURCHASE_INSTRUCTION,
+        ):
+            raise ValueError("after-sale request cannot use a purchase promotion action")
 
         if is_repeated_reply(customer_text, request.context):
             return ReplyDecision(

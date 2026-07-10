@@ -204,6 +204,14 @@ class XianyuReplyBot:
     ):
         customer_messages = extract_open_customer_turn(context)
         if not customer_messages:
+            queue = getattr(self, "manual_learning_queue", None)
+            if queue is not None and hasattr(queue, "capture_continuation"):
+                return queue.capture_continuation(
+                    chat_id,
+                    item_id,
+                    None,
+                    seller_reply,
+                )
             return None
         queue = getattr(self, "manual_learning_queue", None)
         if queue is None:

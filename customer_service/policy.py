@@ -100,11 +100,26 @@ def fallback_decision(
             confidence=1.0,
         )
     if signal == ConversationSignal.PURCHASE_INTENT:
+        missing = []
+        if not state.slots.get("grade"):
+            missing.append("年级")
+        if not state.slots.get("class_type"):
+            missing.append("班型")
+        if not missing:
+            return ReplyDecision(
+                signal=signal,
+                stage=SalesStage.READY_TO_BUY,
+                action=ReplyAction.PURCHASE_INSTRUCTION,
+                answer="可以的，直接在当前商品页拍下即可。",
+                state_updates={"stage": SalesStage.READY_TO_BUY.value},
+                confidence=1.0,
+            )
+        missing_text = "和".join(missing)
         return ReplyDecision(
             signal=signal,
             stage=SalesStage.READY_TO_BUY,
             action=ReplyAction.ASK_MISSING_INFORMATION,
-            answer="可以的，您把需要的年级和班型发我下。",
+            answer="可以的，您把需要的{}发我下。".format(missing_text),
             state_updates={"stage": SalesStage.READY_TO_BUY.value},
             confidence=1.0,
         )

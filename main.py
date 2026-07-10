@@ -1258,19 +1258,20 @@ class XianyuLive:
 
             # 获取完整的对话上下文；课程知识库检索也会用最近上下文判断“浅奥/拔尖”等承接含义
             context = self.context_manager.get_context_by_chat(chat_id)
-            context_text = self.format_context_for_course_knowledge(context)
 
             item_description=f"当前商品的信息如下：{self.build_item_description(item_info)}"
-            item_description = self.append_course_knowledge_to_description(
-                item_description,
-                send_message,
-                context_text=context_text
-            )
-            item_description = self.append_item_reply_examples_to_description(
-                item_description,
-                item_id,
-                send_message
-            )
+            if not getattr(bot, "agent_v2_enabled", False):
+                context_text = self.format_context_for_course_knowledge(context)
+                item_description = self.append_course_knowledge_to_description(
+                    item_description,
+                    send_message,
+                    context_text=context_text
+                )
+                item_description = self.append_item_reply_examples_to_description(
+                    item_description,
+                    item_id,
+                    send_message
+                )
 
             # 生成回复
             bot_reply = bot.generate_reply(

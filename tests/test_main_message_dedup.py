@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 import warnings
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from loguru import logger
 
@@ -28,6 +28,7 @@ class FakeBot:
     def __init__(self):
         self.calls = []
         self.last_intent = "default"
+        self.agent_v2_enabled = False
 
     def generate_reply(self, message, item_description, **kwargs):
         self.calls.append({
@@ -137,6 +138,24 @@ class MainMessageDedupTest(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(visible_replies), 1)
         self.assertEqual(len(websocket.sent), 3)  # 两次 ACK + 一次客服回复
+
+    async def test_v2_uses_structured_evidence_instead_of_legacy_prompt_injection(self):
+        package, decrypted = self.chat_sync_package()
+        websocket = FakeWebSocket()
+        fake_bot = FakeBot()
+        fake_bot.agent_v2_enabled = True
+        legacy_course_lookup = Mock(side_effect=AssertionError("legacy course injection"))
+        legacy_example_lookup = Mock(side_effect=AssertionError("legacy example injection"))
+        self.live.append_course_knowledge_to_description = legacy_course_lookup
+        self.live.append_item_reply_examples_to_description = legacy_example_lookup
+
+        with patch.object(main, "decrypt", return_value=json.dumps(decrypted)), \
+             patch.object(main, "bot", fake_bot, create=True):
+            await self.live.handle_message(package, websocket)
+
+        self.assertEqual(len(fake_bot.calls), 1)
+        legacy_course_lookup.assert_not_called()
+        legacy_example_lookup.assert_not_called()
 
 
 if __name__ == "__main__":

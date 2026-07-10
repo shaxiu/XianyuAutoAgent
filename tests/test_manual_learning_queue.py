@@ -89,6 +89,36 @@ class ManualLearningQueueTest(unittest.TestCase):
             ["主要自己学"],
         )
 
+    def test_continuation_without_new_customer_turn_joins_recent_job(self):
+        now = datetime(2026, 7, 10, 12, 0, 0)
+        job_id = self.queue.capture(
+            "chat1", "item1", None, ["有群吗"], "主要自己学", now
+        )
+
+        continued_id = self.queue.capture_continuation(
+            "chat1",
+            "item1",
+            None,
+            "书里有解析",
+            now + timedelta(seconds=3),
+        )
+
+        self.assertEqual(continued_id, job_id)
+        self.assertEqual(
+            self.repository.get_learning_job(job_id).seller_fragments,
+            ["主要自己学", "书里有解析"],
+        )
+
+    def test_continuation_never_creates_an_empty_customer_job(self):
+        result = self.queue.capture_continuation(
+            "chat1",
+            "item1",
+            None,
+            "补充说明",
+            datetime(2026, 7, 10, 12, 0, 0),
+        )
+        self.assertIsNone(result)
+
     def test_bot_does_not_create_job_without_open_customer_turn(self):
         class FailQueue:
             def capture(self, *args, **kwargs):
@@ -105,6 +135,29 @@ class ManualLearningQueueTest(unittest.TestCase):
         )
 
         self.assertIsNone(result)
+
+    def test_bot_appends_second_seller_fragment_to_existing_job(self):
+        now = datetime(2026, 7, 10, 12, 0, 0)
+        job_id = self.queue.capture(
+            "chat1", "item1", None, ["有群吗"], "主要自己学", now
+        )
+        bot = XianyuReplyBot.__new__(XianyuReplyBot)
+        bot.manual_learning_queue = self.queue
+
+        with patch("customer_service.manual_learning.datetime") as clock:
+            clock.utcnow.return_value = now + timedelta(seconds=3)
+            result = bot.capture_manual_reply(
+                "chat1",
+                "item1",
+                [{"role": "assistant", "content": "主要自己学"}],
+                "书里有解析",
+            )
+
+        self.assertEqual(result, job_id)
+        self.assertEqual(
+            self.repository.get_learning_job(job_id).seller_fragments,
+            ["主要自己学", "书里有解析"],
+        )
 
 
 class FakeWebSocket:
