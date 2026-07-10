@@ -2,7 +2,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 from customer_service.database import DatabasePath, connect_database
@@ -376,19 +376,111 @@ class MemoryRepository:
             ).fetchone()
         if row is None:
             return None
-        return ManualLearningJob(
-            id=int(row["id"]),
-            chat_id=row["chat_id"],
-            item_id=row["item_id"],
-            course_key=row["course_key"],
-            customer_messages=json.loads(row["customer_messages_json"]),
-            seller_fragments=json.loads(row["seller_fragments_json"]),
-            status=row["status"],
-            attempts=int(row["attempts"]),
-            last_error=row["last_error"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-        )
+        return self._row_to_learning_job(row)
+
+    def claim_ready_learning_jobs(
+        self,
+        now: datetime,
+        quiet_seconds: int,
+        limit: int,
+    ) -> List[ManualLearningJob]:
+        now_value = self._database_datetime(now)
+        threshold = now_value - timedelta(seconds=int(quiet_seconds))
+        now_text = self._datetime_text(now_value)
+        threshold_text = self._datetime_text(threshold)
+        with self._connection() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                rows = connection.execute(
+                    """
+                    SELECT *
+                    FROM manual_learning_jobs
+                    WHERE status = 'collecting'
+                      AND updated_at <= ?
+                    ORDER BY updated_at ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (threshold_text, int(limit)),
+                ).fetchall()
+                job_ids = [int(row["id"]) for row in rows]
+                if job_ids:
+                    placeholders = ",".join("?" for _ in job_ids)
+                    connection.execute(
+                        """
+                        UPDATE manual_learning_jobs
+                        SET status = 'processing',
+                            updated_at = ?
+                        WHERE status = 'collecting'
+                          AND id IN ({})
+                        """.format(placeholders),
+                        [now_text] + job_ids,
+                    )
+                    claimed_rows = connection.execute(
+                        "SELECT * FROM manual_learning_jobs "
+                        "WHERE id IN ({}) ORDER BY id ASC".format(placeholders),
+                        job_ids,
+                    ).fetchall()
+                else:
+                    claimed_rows = []
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return [self._row_to_learning_job(row) for row in claimed_rows]
+
+    def complete_learning_job(
+        self,
+        job_id: int,
+        now: datetime = None,
+    ) -> bool:
+        updated_at = self._datetime_text(now or datetime.utcnow())
+        with self._connection() as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE manual_learning_jobs
+                    SET status = 'completed',
+                        last_error = NULL,
+                        updated_at = ?
+                    WHERE id = ? AND status = 'processing'
+                    """,
+                    (updated_at, job_id),
+                )
+                return cursor.rowcount == 1
+
+    def fail_learning_job(
+        self,
+        job_id: int,
+        error: str,
+        now: datetime = None,
+    ) -> bool:
+        updated_at = self._datetime_text(now or datetime.utcnow())
+        with self._connection() as connection:
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT attempts
+                    FROM manual_learning_jobs
+                    WHERE id = ? AND status = 'processing'
+                    """,
+                    (job_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                attempts = int(row["attempts"]) + 1
+                status = "failed" if attempts >= 3 else "collecting"
+                connection.execute(
+                    """
+                    UPDATE manual_learning_jobs
+                    SET status = ?,
+                        attempts = ?,
+                        last_error = ?,
+                        updated_at = ?
+                    WHERE id = ? AND status = 'processing'
+                    """,
+                    (status, attempts, str(error)[:2000], updated_at, job_id),
+                )
+                return True
 
     def _validate_memory(self, memory: AgentMemory) -> None:
         if not isinstance(memory, AgentMemory):
@@ -505,4 +597,20 @@ class MemoryRepository:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             last_used_at=row["last_used_at"],
+        )
+
+    @staticmethod
+    def _row_to_learning_job(row: sqlite3.Row) -> ManualLearningJob:
+        return ManualLearningJob(
+            id=int(row["id"]),
+            chat_id=row["chat_id"],
+            item_id=row["item_id"],
+            course_key=row["course_key"],
+            customer_messages=json.loads(row["customer_messages_json"]),
+            seller_fragments=json.loads(row["seller_fragments_json"]),
+            status=row["status"],
+            attempts=int(row["attempts"]),
+            last_error=row["last_error"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
         )
