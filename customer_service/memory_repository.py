@@ -167,6 +167,7 @@ class MemoryRepository:
         item_id: str = None,
         question_type: str = None,
         scope: str = None,
+        volatility: str = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[AgentMemory]:
@@ -186,6 +187,7 @@ class MemoryRepository:
             ("item_id", item_id),
             ("question_type", question_type),
             ("scope", scope),
+            ("volatility", volatility),
         ):
             if value is not None:
                 conditions.append("memories.{} = ?".format(column))
@@ -201,6 +203,46 @@ class MemoryRepository:
         with self._connection() as connection:
             rows = connection.execute(sql, parameters).fetchall()
         return [self._row_to_memory(row) for row in rows]
+
+    def count_memories(
+        self,
+        query: str = "",
+        status: str = None,
+        course_key: str = None,
+        item_id: str = None,
+        question_type: str = None,
+        scope: str = None,
+        volatility: str = None,
+    ) -> int:
+        conditions = []
+        parameters: List[Any] = []
+        join = ""
+        if query:
+            join = (
+                " JOIN agent_memories_fts fts"
+                " ON CAST(fts.memory_id AS INTEGER) = memories.id"
+            )
+            conditions.append("fts.searchable_text LIKE ?")
+            parameters.append("%{}%".format(query))
+        for column, value in (
+            ("status", status),
+            ("course_key", course_key),
+            ("item_id", item_id),
+            ("question_type", question_type),
+            ("scope", scope),
+            ("volatility", volatility),
+        ):
+            if value is not None:
+                conditions.append("memories.{} = ?".format(column))
+                parameters.append(value)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(DISTINCT memories.id) "
+                "FROM agent_memories memories" + join + where,
+                parameters,
+            ).fetchone()
+        return int(row[0])
 
     def update_memory(self, memory_id: int, **updates: Any) -> bool:
         if not updates:
@@ -257,6 +299,109 @@ class MemoryRepository:
                     (memory_id,),
                 )
                 return cursor.rowcount == 1
+
+    def merge_memories(self, source_id: int, target_id: int) -> int:
+        if int(source_id) == int(target_id):
+            raise ValueError("source and target memory must be different")
+        with self._connection() as connection:
+            with connection:
+                source_row = connection.execute(
+                    "SELECT * FROM agent_memories WHERE id = ?",
+                    (source_id,),
+                ).fetchone()
+                target_row = connection.execute(
+                    "SELECT * FROM agent_memories WHERE id = ?",
+                    (target_id,),
+                ).fetchone()
+                if source_row is None or target_row is None:
+                    raise KeyError("memory not found")
+                if (
+                    source_row["course_key"] != target_row["course_key"]
+                    or source_row["question_type"] != target_row["question_type"]
+                ):
+                    raise ValueError(
+                        "memories must share course_key and question_type"
+                    )
+
+                target_messages = json.loads(
+                    target_row["source_customer_messages_json"]
+                )
+                source_messages = json.loads(
+                    source_row["source_customer_messages_json"]
+                )
+                merged_messages = list(dict.fromkeys(
+                    target_messages + source_messages
+                ))
+                replies = [
+                    str(target_row["source_seller_reply"] or "").strip(),
+                    str(source_row["source_seller_reply"] or "").strip(),
+                ]
+                merged_reply = "\n\n".join(
+                    dict.fromkeys(reply for reply in replies if reply)
+                )
+                used_times = [
+                    value for value in (
+                        target_row["last_used_at"],
+                        source_row["last_used_at"],
+                    )
+                    if value
+                ]
+                last_used_at = max(used_times) if used_times else None
+
+                connection.execute(
+                    """
+                    UPDATE agent_memories
+                    SET source_customer_messages_json = ?,
+                        source_seller_reply = ?,
+                        usage_count = ?,
+                        last_used_at = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        json.dumps(merged_messages, ensure_ascii=False),
+                        merged_reply,
+                        int(target_row["usage_count"])
+                        + int(source_row["usage_count"]),
+                        last_used_at,
+                        target_id,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE memory_usage SET memory_id = ? WHERE memory_id = ?",
+                    (target_id, source_id),
+                )
+                connection.execute(
+                    "DELETE FROM agent_memories_fts WHERE memory_id = ?",
+                    (str(source_id),),
+                )
+                connection.execute(
+                    "DELETE FROM agent_memories WHERE id = ?",
+                    (source_id,),
+                )
+                merged_row = connection.execute(
+                    "SELECT * FROM agent_memories WHERE id = ?",
+                    (target_id,),
+                ).fetchone()
+                self._replace_fts(
+                    connection,
+                    int(target_id),
+                    self._row_to_memory(merged_row),
+                )
+        return int(target_id)
+
+    def list_memory_usage(self, memory_id: int) -> List[Dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, memory_id, chat_id, reply_audit_id, used_at
+                FROM memory_usage
+                WHERE memory_id = ?
+                ORDER BY used_at ASC, id ASC
+                """,
+                (memory_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def find_active_conflicts(
         self,

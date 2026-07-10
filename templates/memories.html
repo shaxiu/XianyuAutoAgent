@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>客服记忆台账</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='memories.css') }}">
+</head>
+<body>
+  {% set token_suffix = '?token=' ~ access_token if access_token else '' %}
+  <header class="ledger-header">
+    <div>
+      <p class="eyebrow">Xianyu Agent · learning ledger</p>
+      <h1>客服记忆台账</h1>
+      <p class="lede">审核机器人从人工接管中学到的课程事实、处理原则和参考话术。</p>
+    </div>
+    <div class="ledger-count" aria-label="当前筛选结果">
+      <strong>{{ total }}</strong>
+      <span>条记忆</span>
+    </div>
+  </header>
+
+  <main>
+    <form class="filter-bar" method="get" action="{{ url_for('memories') }}">
+      {% if access_token %}<input type="hidden" name="token" value="{{ access_token }}">{% endif %}
+      <label class="search-field">
+        <span>搜索</span>
+        <input name="q" value="{{ filters.query }}" placeholder="事实、策略或参考话术">
+      </label>
+      <label><span>状态</span><select name="status">
+        <option value="">全部</option>
+        {% for value, label in [('active','生效'),('pending','待确认'),('disabled','停用')] %}
+          <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+      <label><span>范围</span><select name="scope">
+        <option value="">全部</option>
+        {% for value in ['item','course','global'] %}<option value="{{ value }}" {% if filters.scope == value %}selected{% endif %}>{{ value }}</option>{% endfor %}
+      </select></label>
+      <label><span>课程</span><input name="course_key" value="{{ filters.course_key or '' }}" placeholder="course_key"></label>
+      <label><span>问题类型</span><input name="question_type" value="{{ filters.question_type or '' }}" placeholder="materials"></label>
+      <button class="button primary" type="submit">应用筛选</button>
+      <a class="button quiet" href="{{ url_for('memories') }}{{ token_suffix }}">清除</a>
+    </form>
+
+    <section class="table-region" aria-label="记忆列表">
+      <div class="table-scroll">
+        <table>
+          <colgroup>
+            <col class="col-course"><col class="col-type"><col class="col-content">
+            <col class="col-scope"><col class="col-status"><col class="col-confidence">
+            <col class="col-time"><col class="col-actions">
+          </colgroup>
+          <thead><tr>
+            <th>课程</th><th>问题类型</th><th>事实 / 策略 / 话术</th><th>范围</th>
+            <th>状态</th><th>置信度</th><th>更新时间</th><th>操作</th>
+          </tr></thead>
+          <tbody>
+          {% for memory in memories %}
+            <tr class="memory-row status-{{ memory.status }}">
+              <td><strong>{{ memory.course_key or '全局' }}</strong><small>{{ memory.item_id }}</small></td>
+              <td><code>{{ memory.question_type }}</code></td>
+              <td class="memory-copy">
+                <span>{{ memory.facts | pretty_json }}</span>
+                <span>{{ memory.strategy }}</span>
+                <em>{{ memory.reference_reply }}</em>
+              </td>
+              <td><span class="scope-tag">{{ memory.scope }}</span></td>
+              <td><span class="status-label {{ memory.status }}">{{ {'active':'生效','pending':'待确认','disabled':'停用'}[memory.status] }}</span></td>
+              <td class="numeric">{{ '%.0f' | format(memory.confidence * 100) }}%</td>
+              <td><time>{{ memory.updated_at }}</time></td>
+              <td class="actions">
+                <a href="{{ url_for('memory_detail', memory_id=memory.id) }}{{ token_suffix }}">查看 / 编辑</a>
+                <form method="post" action="{{ url_for('set_memory_status', memory_id=memory.id) }}{{ token_suffix }}">
+                  <input type="hidden" name="status" value="{{ 'active' if memory.status == 'disabled' else 'disabled' }}">
+                  <button type="submit">{{ '恢复' if memory.status == 'disabled' else '停用' }}</button>
+                </form>
+                <form method="post" action="{{ url_for('delete_memory', memory_id=memory.id) }}{{ token_suffix }}" onsubmit="return confirm('确认删除这条记忆？此操作不可撤销。')">
+                  <button class="danger" type="submit">删除</button>
+                </form>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="8" class="empty-state">没有符合条件的记忆。可调整筛选，或等待新的人工回复完成学习。</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <footer class="pagination">
+        <span>第 {{ page }} 页 · 共 {{ total }} 条</span>
+        <div>
+          {% if page > 1 %}<a href="{{ url_for('memories', page=page-1, q=filters.query, status=filters.status or '', scope=filters.scope or '', token=access_token or '') }}">上一页</a>{% endif %}
+          {% if page * per_page < total %}<a href="{{ url_for('memories', page=page+1, q=filters.query, status=filters.status or '', scope=filters.scope or '', token=access_token or '') }}">下一页</a>{% endif %}
+        </div>
+      </footer>
+    </section>
+
+    {% if selected_memory %}
+    <section class="detail-panel" aria-labelledby="detail-title">
+      <header>
+        <div><p class="eyebrow">Memory #{{ selected_memory.id }}</p><h2 id="detail-title">审核与修订</h2></div>
+        <span class="status-label {{ selected_memory.status }}">{{ {'active':'生效','pending':'待确认','disabled':'停用'}[selected_memory.status] }}</span>
+      </header>
+      <div class="source-strip">
+        <span>来源会话 {{ mask_identifier(selected_memory.source_chat_id) }}</span>
+        <span>原始问题：{{ selected_memory.source_customer_messages | join(' / ') }}</span>
+        <span>人工回复：{{ selected_memory.source_seller_reply }}</span>
+      </div>
+      <form class="edit-grid" method="post" action="{{ url_for('edit_memory', memory_id=selected_memory.id) }}{{ token_suffix }}">
+        <label><span>事实 JSON</span><textarea name="facts" rows="7">{{ selected_memory.facts | pretty_json }}</textarea></label>
+        <label><span>未知项 JSON</span><textarea name="unknowns" rows="7">{{ selected_memory.unknowns | pretty_json }}</textarea></label>
+        <label><span>条件 JSON</span><textarea name="conditions" rows="7">{{ selected_memory.conditions | pretty_json }}</textarea></label>
+        <label class="wide"><span>处理原则</span><textarea name="strategy" rows="3">{{ selected_memory.strategy }}</textarea></label>
+        <label class="wide"><span>参考话术</span><textarea name="reference_reply" rows="3">{{ selected_memory.reference_reply }}</textarea></label>
+        <label><span>范围</span><select name="scope">{% for value in ['item','course','global'] %}<option value="{{ value }}" {% if selected_memory.scope == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label><span>时效</span><select name="volatility">{% for value in ['stable','time_sensitive'] %}<option value="{{ value }}" {% if selected_memory.volatility == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        <label><span>失效时间</span><input name="expires_at" value="{{ selected_memory.expires_at or '' }}" placeholder="YYYY-MM-DD HH:MM:SS"></label>
+        <div class="form-actions wide"><button class="button primary" type="submit">保存修改</button></div>
+      </form>
+
+      <div class="detail-commands">
+        <form method="post" action="{{ url_for('set_memory_status', memory_id=selected_memory.id) }}{{ token_suffix }}">
+          <label><span>变更状态</span><select name="status"><option value="active">生效</option><option value="pending">待确认</option><option value="disabled">停用</option></select></label>
+          <button class="button" type="submit">更新状态</button>
+        </form>
+        <form method="post" action="{{ url_for('merge_memory', memory_id=selected_memory.id) }}{{ token_suffix }}">
+          <label><span>合并到记忆 ID</span><input name="target_id" inputmode="numeric" required></label>
+          <button class="button" type="submit">合并来源与使用记录</button>
+        </form>
+      </div>
+
+      <div class="usage-log">
+        <h3>使用记录</h3>
+        {% if usage %}<ul>{% for row in usage %}<li><time>{{ row.used_at }}</time><span>{{ row.chat_mask }}</span><span>audit {{ row.reply_audit_id or '—' }}</span></li>{% endfor %}</ul>
+        {% else %}<p>尚未用于自动回复。</p>{% endif %}
+      </div>
+    </section>
+    {% endif %}
+  </main>
+</body>
+</html>
