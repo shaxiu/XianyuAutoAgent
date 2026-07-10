@@ -1,4 +1,5 @@
 import re
+import json
 from typing import List, Dict
 import os
 from openai import OpenAI
@@ -25,6 +26,7 @@ class XianyuReplyBot:
             'price': PriceAgent(self.client, self.price_prompt, self._safe_filter),
             'tech': TechAgent(self.client, self.tech_prompt, self._safe_filter),
             'default': DefaultAgent(self.client, self.default_prompt, self._safe_filter),
+            'aftersale': AfterSaleAgent(self.client, self.aftersale_prompt, self._safe_filter),
         }
 
     def _init_system_prompts(self):
@@ -55,6 +57,8 @@ class XianyuReplyBot:
             self.tech_prompt = load_prompt_content("tech_prompt")
             # 加载默认提示词
             self.default_prompt = load_prompt_content("default_prompt")
+            # 加载售后提示词
+            self.aftersale_prompt = load_prompt_content("aftersale_prompt")
                 
             logger.info("成功加载所有提示词")
         except Exception as e:
@@ -72,7 +76,7 @@ class XianyuReplyBot:
         user_assistant_msgs = [msg for msg in context if msg['role'] in ['user', 'assistant']]
         return "\n".join([f"{msg['role']}: {msg['content']}" for msg in user_assistant_msgs])
 
-    def generate_reply(self, user_msg: str, item_desc: str, context: List[Dict]) -> str:
+    def generate_reply(self, user_msg: str, item_desc: str, context: List[Dict], after_sale: bool = False) -> str:
         """生成回复主流程"""
         # 记录用户消息
         # logger.debug(f'用户所发消息: {user_msg}')
@@ -94,6 +98,10 @@ class XianyuReplyBot:
             logger.info(f'意图识别完成: no_reply - 无需回复')
             self.last_intent = 'no_reply'
             return "-"  # 返回特殊标记，表示无需回复
+        elif after_sale:
+            agent = self.agents['aftersale']
+            logger.info(f'意图识别完成: aftersale')
+            self.last_intent = 'aftersale'
         elif detected_intent in self.agents and detected_intent not in internal_intents:
             agent = self.agents[detected_intent]
             logger.info(f'意图识别完成: {detected_intent}')
@@ -201,6 +209,8 @@ class IntentRouter:
 class BaseAgent:
     """Agent基类"""
 
+    fallback_response = "我看下，稍后回复你"
+
     def __init__(self, client, system_prompt, safety_filter):
         self.client = client
         self.system_prompt = system_prompt
@@ -210,7 +220,7 @@ class BaseAgent:
         """生成回复模板方法"""
         messages = self._build_messages(user_msg, item_desc, context)
         response = self._call_llm(messages)
-        return self.safety_filter(response)
+        return self._polish_response(self.safety_filter(response))
 
     def _build_messages(self, user_msg: str, item_desc: str, context: str) -> List[Dict]:
         """构建消息链"""
@@ -221,14 +231,141 @@ class BaseAgent:
 
     def _call_llm(self, messages: List[Dict], temperature: float = 0.4) -> str:
         """调用大模型"""
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
-            temperature=temperature,
-            max_tokens=500,
-            top_p=0.8
+        return self._create_chat_completion(messages, temperature=temperature)
+
+    def _create_chat_completion(self, messages: List[Dict], temperature: float = 0.4, extra_body=None) -> str:
+        """调用大模型并兼容不同中转接口的返回格式"""
+        try:
+            request_kwargs = {
+                "model": os.getenv("MODEL_NAME", "qwen-max"),
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": 500,
+                "top_p": 0.8,
+            }
+            if extra_body is not None:
+                request_kwargs["extra_body"] = extra_body
+
+            response = self.client.chat.completions.create(**request_kwargs)
+            return self._extract_response_content(response)
+        except Exception as e:
+            logger.error(f"大模型调用失败: {type(e).__name__}: {e}")
+            return self.fallback_response
+
+    def _extract_response_content(self, response) -> str:
+        """从 OpenAI 标准对象、dict 或部分中转返回的纯字符串中提取回复文本"""
+        if isinstance(response, str):
+            content = response.strip()
+            if not content:
+                raise ValueError("模型返回空字符串")
+
+            embedded_content = self._extract_embedded_response_content(content)
+            if embedded_content:
+                return embedded_content
+
+            if self._looks_like_provider_error(content):
+                raise ValueError(f"模型返回错误字符串: {content[:120]}")
+
+            return content
+
+        if isinstance(response, dict):
+            choices = response.get("choices")
+            if choices:
+                content = self._extract_content_from_choice(choices[0])
+                if content:
+                    return content
+
+            for key in ("content", "text", "output_text"):
+                content = response.get(key)
+                if content:
+                    return str(content).strip()
+
+            raise ValueError(f"模型返回dict缺少回复内容: {list(response.keys())}")
+
+        if hasattr(response, "choices"):
+            choices = response.choices
+            if choices:
+                content = self._extract_content_from_choice(choices[0])
+                if content:
+                    return content
+
+        raise ValueError(f"未知模型返回格式: {type(response)}")
+
+    def _extract_embedded_response_content(self, content: str) -> str:
+        """兼容中转服务把 PING/SSE 文本和完整 JSON 拼在同一个字符串里返回"""
+        decoder = json.JSONDecoder()
+
+        for index, char in enumerate(content):
+            if char not in ("{", "["):
+                continue
+
+            try:
+                parsed, _ = decoder.raw_decode(content[index:])
+            except json.JSONDecodeError:
+                continue
+
+            try:
+                return self._extract_response_content(parsed)
+            except ValueError:
+                continue
+
+        return ""
+
+    def _extract_content_from_choice(self, choice) -> str:
+        """兼容 choice 为对象或 dict 的两种情况"""
+        if isinstance(choice, dict):
+            message = choice.get("message", {})
+            if isinstance(message, dict):
+                content = message.get("content")
+            else:
+                content = getattr(message, "content", None)
+        else:
+            message = getattr(choice, "message", None)
+            content = getattr(message, "content", None)
+
+        return str(content).strip() if content else ""
+
+    def _looks_like_provider_error(self, content: str) -> bool:
+        """识别中转服务偶发返回的错误字符串，避免把错误信息发给买家"""
+        lowered = content.lower()
+        error_markers = (
+            "your request was blocked",
+            "invalid url",
+            "unauthorized",
+            "forbidden",
+            "rate limit",
+            "request timed out",
+            "timeout",
+            "api error",
         )
-        return response.choices[0].message.content
+        return any(marker in lowered for marker in error_markers)
+
+    def _polish_response(self, text: str) -> str:
+        """清理模型偶发的别扭客服话术。"""
+        if text is None:
+            return ""
+
+        polished = str(text).strip()
+        replacements = {
+            "哦您": "哦",
+            "呀您": "呀",
+            "呢您": "呢",
+            "吧您": "吧",
+            "哈您": "哈",
+            "啦您": "啦",
+            "是的您，": "是的，",
+            "是的您": "是的",
+            "对的您，": "对的，",
+            "对的您": "对的",
+            "好的您，": "好的，",
+            "好的您": "好的",
+            "可以的您，": "可以的，",
+            "可以的您": "可以的",
+        }
+        for old, new in replacements.items():
+            polished = polished.replace(old, new)
+
+        return polished
 
 
 class PriceAgent(BaseAgent):
@@ -240,14 +377,8 @@ class PriceAgent(BaseAgent):
         messages = self._build_messages(user_msg, item_desc, context)
         messages[0]['content'] += f"\n▲当前议价轮次：{bargain_count}"
 
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
-            temperature=dynamic_temp,
-            max_tokens=500,
-            top_p=0.8
-        )
-        return self.safety_filter(response.choices[0].message.content)
+        response = self._create_chat_completion(messages, temperature=dynamic_temp)
+        return self._polish_response(self.safety_filter(response))
 
     def _calc_temperature(self, bargain_count: int) -> float:
         """动态温度策略"""
@@ -261,23 +392,28 @@ class TechAgent(BaseAgent):
         messages = self._build_messages(user_msg, item_desc, context)
         # messages[0]['content'] += "\n▲知识库：\n" + self._fetch_tech_specs()
 
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
+        response = self._create_chat_completion(
+            messages,
             temperature=0.4,
-            max_tokens=500,
-            top_p=0.8,
             extra_body={
                 "enable_search": True,
             }
         )
 
-        return self.safety_filter(response.choices[0].message.content)
+        return self._polish_response(self.safety_filter(response))
 
 
     # def _fetch_tech_specs(self) -> str:
     #     """模拟获取技术参数（可连接数据库）"""
     #     return "功率：200W@8Ω\n接口：XLR+RCA\n频响：20Hz-20kHz"
+
+
+class AfterSaleAgent(BaseAgent):
+    """已购用户售后处理Agent"""
+
+    def _call_llm(self, messages: List[Dict], *args) -> str:
+        response = super()._call_llm(messages, temperature=0.4)
+        return response
 
 
 class ClassifyAgent(BaseAgent):
