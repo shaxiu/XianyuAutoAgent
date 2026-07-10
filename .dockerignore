@@ -6,14 +6,17 @@ __pycache__/
 *$py.class
 *.so
 *_prompt.txt
+!prompts/*.txt
 .env
 .DS_Store
 .vscode/
 *.log
-data/
+data/*
+!data/knowledge/
+!data/knowledge/**
 images/
 backups/
 Dockerfile
 docker-compose.yml
 .dockerignore
-# README.md 
+# README.md

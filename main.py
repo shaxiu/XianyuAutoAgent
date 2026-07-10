@@ -17,12 +17,12 @@ from utils.xianyu_utils import generate_mid, generate_uuid, trans_cookies, gener
 from XianyuAgent import XianyuReplyBot
 from context_manager import ChatContextManager
 from course_knowledge import CourseKnowledgeIndex
-from customer_service.factory import create_customer_service_repository
+from customer_service.factory import AgentV2Config, create_customer_service_repository
 from customer_service.message_guard import build_dedupe_key, extract_message_id
 
 
 class XianyuLive:
-    def __init__(self, cookies_str):
+    def __init__(self, cookies_str, agent_v2_config=None):
         self.xianyu = XianyuApis()
         self.base_url = 'wss://wss-goofish.dingtalk.com/'
         self.cookies_str = cookies_str
@@ -30,9 +30,13 @@ class XianyuLive:
         self.xianyu.session.cookies.update(self.cookies)  # 直接使用 session.cookies.update
         self.myid = self.cookies['unb']
         self.device_id = generate_device_id(self.myid)
-        chat_db_path = os.getenv("CHAT_DB_PATH", "data/chat_history.db")
+        self.agent_v2_config = agent_v2_config or AgentV2Config.from_env()
+        chat_db_path = self.agent_v2_config.chat_db_path
         self.context_manager = ChatContextManager(db_path=chat_db_path)
-        self.customer_service_repository = create_customer_service_repository(chat_db_path)
+        self.customer_service_repository = create_customer_service_repository(
+            chat_db_path,
+            config=self.agent_v2_config,
+        )
         
         # 心跳相关配置
         self.heartbeat_interval = int(os.getenv("HEARTBEAT_INTERVAL", "15"))  # 心跳间隔，默认15秒
@@ -1574,7 +1578,11 @@ if __name__ == '__main__':
     check_and_complete_env()
     
     cookies_str = os.getenv("COOKIES_STR")
-    bot = XianyuReplyBot()
-    xianyuLive = XianyuLive(cookies_str)
+    agent_v2_config = AgentV2Config.from_env()
+    bot = XianyuReplyBot(agent_v2_config=agent_v2_config)
+    xianyuLive = XianyuLive(
+        cookies_str,
+        agent_v2_config=agent_v2_config,
+    )
     # 常驻进程
     asyncio.run(xianyuLive.main())

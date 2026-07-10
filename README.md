@@ -1,6 +1,6 @@
 # 🚀 Xianyu AutoAgent - 智能闲鱼客服机器人系统
 
-[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/) [![LLM Powered](https://img.shields.io/badge/LLM-powered-FF6F61)](https://platform.openai.com/)
+[![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/) [![LLM Powered](https://img.shields.io/badge/LLM-powered-FF6F61)](https://platform.openai.com/)
 
 专为闲鱼平台打造的AI值守解决方案，实现闲鱼平台7×24小时自动化值守，支持多专家协同决策、智能议价和上下文感知对话。 
 
@@ -51,7 +51,7 @@
 ## 🚴 快速开始
 小白请直接查看[保姆级教学文档](https://my.feishu.cn/wiki/JtkBwkI9GiokZikVdyNceEfZncE)
 ### 环境要求
-- Python 3.8+
+- Python 3.9+
 
 ### 安装步骤
 ```bash
@@ -85,6 +85,37 @@ COOKIES_STR自行在闲鱼网页端获取cookies(网页端F12打开控制台，�
 ```bash
 python main.py
 ```
+
+### 智能课程客服 Agent V2
+
+V2 使用“确定性策略 + 会话状态 + 课程 Markdown + 人工记忆”统一处理家长咨询。默认保持关闭，旧版多 Agent 路由仍可完整回退。
+
+先运行离线黄金回放：
+
+```bash
+python scripts/replay_conversations.py --fixture tests/fixtures/golden_conversations.json
+python scripts/replay_conversations.py --db data/chat_history.db --limit 50
+```
+
+回放结果确认后，在 `.env` 中开启并启动主程序：
+
+```dotenv
+AGENT_V2_ENABLED=True
+CHAT_DB_PATH=data/chat_history.db
+```
+
+```bash
+python main.py
+```
+
+启动本地记忆管理页：
+
+```bash
+python memory_admin.py
+# 浏览器访问 http://127.0.0.1:8765/memories
+```
+
+课程资料按课程放入 `data/knowledge/courses/*.md`。字段和正文结构见 `data/knowledge/course_catalog.md`。完整配置、审核、回退和指标说明见 [Agent V2 运维手册](docs/agent_v2_operations.md)。
 
 ### 自定义提示词
 
@@ -154,5 +185,3 @@ https://github.com/cv-cat/XianYuApis
    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=shaxiu/XianyuAutoAgent&type=Date" />
  </picture>
 </a>
-
-

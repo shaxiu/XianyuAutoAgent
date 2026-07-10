@@ -48,17 +48,16 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 
 # 创建必要的目录
-RUN mkdir -p data prompts
+RUN mkdir -p data prompts templates static
 
-# 复制示例提示词文件并重命名为正式文件
-COPY prompts/classify_prompt_example.txt prompts/classify_prompt.txt
-COPY prompts/price_prompt_example.txt prompts/price_prompt.txt
-COPY prompts/tech_prompt_example.txt prompts/tech_prompt.txt
-COPY prompts/default_prompt_example.txt prompts/default_prompt.txt
-
-# 只复制绝对必要的文件
-COPY main.py XianyuAgent.py XianyuApis.py context_manager.py ./
+# 复制运行时文件。旧 Agent 提示词与 V2 资源同时保留，便于功能开关回退。
+COPY main.py XianyuAgent.py XianyuApis.py context_manager.py course_knowledge.py memory_admin.py ./
+COPY customer_service/ customer_service/
 COPY utils/ utils/
+COPY prompts/ prompts/
+COPY templates/ templates/
+COPY static/ static/
+COPY data/knowledge/ data/knowledge/
 
 # 容器启动时运行的命令
 CMD ["python", "main.py"]

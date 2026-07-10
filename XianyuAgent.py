@@ -5,14 +5,14 @@ import os
 from openai import OpenAI
 from loguru import logger
 
-from customer_service.factory import create_agent_v2_components
+from customer_service.factory import AgentV2Config, create_agent_v2_components
 from customer_service.manual_learning import ManualLearningQueue, extract_open_customer_turn
 from customer_service.memory_repository import MemoryRepository
 from customer_service.models import ReplyRequest
 
 
 class XianyuReplyBot:
-    def __init__(self):
+    def __init__(self, agent_v2_config: AgentV2Config = None):
         # 初始化OpenAI客户端
         self.client = OpenAI(
             api_key=os.getenv("API_KEY"),
@@ -23,12 +23,16 @@ class XianyuReplyBot:
         self.router = IntentRouter(self.agents['classify'])
         self.last_intent = None  # 记录最后一次意图
         self.last_decision = None
-        self.agent_v2_enabled = os.getenv("AGENT_V2_ENABLED", "False").lower() == "true"
+        self.agent_v2_config = agent_v2_config or AgentV2Config.from_env()
+        self.agent_v2_enabled = self.agent_v2_config.enabled
         self.customer_service_orchestrator = None
         self.manual_learning_queue = None
         self.memory_distiller = None
         if self.agent_v2_enabled:
-            components = create_agent_v2_components(self.client)
+            components = create_agent_v2_components(
+                self.client,
+                config=self.agent_v2_config,
+            )
             self.customer_service_orchestrator = components.orchestrator
             self.manual_learning_queue = components.manual_learning_queue
             self.memory_distiller = components.memory_distiller
@@ -203,14 +207,13 @@ class XianyuReplyBot:
             return None
         queue = getattr(self, "manual_learning_queue", None)
         if queue is None:
+            config = getattr(self, "agent_v2_config", None) or AgentV2Config.from_env()
             repository = MemoryRepository(
-                os.getenv("CHAT_DB_PATH", "data/chat_history.db")
+                config.chat_db_path
             )
             queue = ManualLearningQueue(
                 repository,
-                quiet_seconds=int(
-                    os.getenv("MEMORY_LEARNING_QUIET_SECONDS", "5")
-                ),
+                quiet_seconds=config.memory_learning_quiet_seconds,
             )
             self.manual_learning_queue = queue
         return queue.capture(

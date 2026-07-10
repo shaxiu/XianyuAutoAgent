@@ -1,23 +1,30 @@
-import os
-
 from customer_service.admin import create_memory_admin_app, validate_admin_bind
+from customer_service.factory import AgentV2Config
 from customer_service.memory_repository import MemoryRepository
 
 
-def create_app_from_env():
-    host = os.getenv("MEMORY_ADMIN_HOST", "127.0.0.1")
-    token = os.getenv("MEMORY_ADMIN_TOKEN", "")
-    validate_admin_bind(host, token)
-    repository = MemoryRepository(
-        os.getenv("CHAT_DB_PATH", "data/chat_history.db")
+def create_app_from_env(config=None):
+    resolved_config = config or AgentV2Config.from_env()
+    validate_admin_bind(
+        resolved_config.memory_admin_host,
+        resolved_config.memory_admin_token,
     )
-    return create_memory_admin_app(repository, token=token)
+    repository = MemoryRepository(resolved_config.chat_db_path)
+    return create_memory_admin_app(
+        repository,
+        token=resolved_config.memory_admin_token,
+    )
 
 
 if __name__ == "__main__":
-    admin_host = os.getenv("MEMORY_ADMIN_HOST", "127.0.0.1")
-    admin_port = int(os.getenv("MEMORY_ADMIN_PORT", "8765"))
-    admin_token = os.getenv("MEMORY_ADMIN_TOKEN", "")
-    validate_admin_bind(admin_host, admin_token)
-    app = create_app_from_env()
-    app.run(host=admin_host, port=admin_port, debug=False)
+    admin_config = AgentV2Config.from_env()
+    validate_admin_bind(
+        admin_config.memory_admin_host,
+        admin_config.memory_admin_token,
+    )
+    app = create_app_from_env(admin_config)
+    app.run(
+        host=admin_config.memory_admin_host,
+        port=admin_config.memory_admin_port,
+        debug=False,
+    )
