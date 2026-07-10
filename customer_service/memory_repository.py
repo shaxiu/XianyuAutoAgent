@@ -2,10 +2,11 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 from customer_service.database import DatabasePath, connect_database
-from customer_service.memory_models import AgentMemory
+from customer_service.memory_models import AgentMemory, ManualLearningJob
 
 
 class MemoryRepository:
@@ -293,6 +294,102 @@ class MemoryRepository:
                 conflicts.append(memory)
         return conflicts
 
+    def append_or_create_learning_job(
+        self,
+        chat_id: str,
+        item_id: str,
+        course_key: Optional[str],
+        customer_messages: List[str],
+        seller_fragment: str,
+        now: datetime,
+        quiet_seconds: int,
+    ) -> int:
+        customer_messages_json = json.dumps(customer_messages, ensure_ascii=False)
+        now_text = self._datetime_text(now)
+        with self._connection() as connection:
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT *
+                    FROM manual_learning_jobs
+                    WHERE chat_id = ?
+                      AND item_id = ?
+                      AND status = 'collecting'
+                      AND customer_messages_json = ?
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (chat_id, item_id, customer_messages_json),
+                ).fetchone()
+
+                if row is not None:
+                    updated_at = datetime.fromisoformat(row["updated_at"])
+                    elapsed = self._database_datetime(now) - updated_at
+                    if 0 <= elapsed.total_seconds() <= quiet_seconds:
+                        fragments = json.loads(row["seller_fragments_json"])
+                        fragments.append(seller_fragment)
+                        connection.execute(
+                            """
+                            UPDATE manual_learning_jobs
+                            SET course_key = COALESCE(course_key, ?),
+                                seller_fragments_json = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                course_key,
+                                json.dumps(fragments, ensure_ascii=False),
+                                now_text,
+                                row["id"],
+                            ),
+                        )
+                        return int(row["id"])
+
+                cursor = connection.execute(
+                    """
+                    INSERT INTO manual_learning_jobs (
+                        chat_id,
+                        item_id,
+                        course_key,
+                        customer_messages_json,
+                        seller_fragments_json,
+                        status,
+                        updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'collecting', ?)
+                    """,
+                    (
+                        chat_id,
+                        item_id,
+                        course_key,
+                        customer_messages_json,
+                        json.dumps([seller_fragment], ensure_ascii=False),
+                        now_text,
+                    ),
+                )
+                return int(cursor.lastrowid)
+
+    def get_learning_job(self, job_id: int) -> Optional[ManualLearningJob]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM manual_learning_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return ManualLearningJob(
+            id=int(row["id"]),
+            chat_id=row["chat_id"],
+            item_id=row["item_id"],
+            course_key=row["course_key"],
+            customer_messages=json.loads(row["customer_messages_json"]),
+            seller_fragments=json.loads(row["seller_fragments_json"]),
+            status=row["status"],
+            attempts=int(row["attempts"]),
+            last_error=row["last_error"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
     def _validate_memory(self, memory: AgentMemory) -> None:
         if not isinstance(memory, AgentMemory):
             raise ValueError("memory must be an AgentMemory")
@@ -368,6 +465,19 @@ class MemoryRepository:
             VALUES (?, ?)
             """,
             (str(memory_id), searchable_text),
+        )
+
+    @staticmethod
+    def _database_datetime(value: datetime) -> datetime:
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    @classmethod
+    def _datetime_text(cls, value: datetime) -> str:
+        return cls._database_datetime(value).isoformat(
+            sep=" ",
+            timespec="microseconds",
         )
 
     @staticmethod

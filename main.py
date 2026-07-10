@@ -1190,8 +1190,16 @@ class XianyuLive:
                     return
                 
                 # 记录卖家人工回复
+                manual_context = self.context_manager.get_context_by_chat(chat_id)
                 self.context_manager.add_message_by_chat(chat_id, self.myid, item_id, "assistant", send_message)
                 self.learn_from_manual_reply(chat_id, item_id, send_message)
+                if getattr(bot, "agent_v2_enabled", False):
+                    bot.capture_manual_reply(
+                        chat_id=chat_id,
+                        item_id=item_id,
+                        context=manual_context,
+                        seller_reply=send_message,
+                    )
                 logger.info(f"卖家人工回复 (会话: {chat_id}, 商品: {item_id}): {send_message}")
                 return
             

@@ -6,6 +6,8 @@ from openai import OpenAI
 from loguru import logger
 
 from customer_service.factory import create_customer_service_orchestrator
+from customer_service.manual_learning import ManualLearningQueue, extract_open_customer_turn
+from customer_service.memory_repository import MemoryRepository
 from customer_service.models import ReplyRequest
 
 
@@ -183,6 +185,36 @@ class XianyuReplyBot:
         self._init_system_prompts()
         self._init_agents()
         logger.info("提示词重新加载完成")
+
+    def capture_manual_reply(
+        self,
+        chat_id: str,
+        item_id: str,
+        context: List[Dict],
+        seller_reply: str,
+    ):
+        customer_messages = extract_open_customer_turn(context)
+        if not customer_messages:
+            return None
+        queue = getattr(self, "manual_learning_queue", None)
+        if queue is None:
+            repository = MemoryRepository(
+                os.getenv("CHAT_DB_PATH", "data/chat_history.db")
+            )
+            queue = ManualLearningQueue(
+                repository,
+                quiet_seconds=int(
+                    os.getenv("MEMORY_LEARNING_QUIET_SECONDS", "5")
+                ),
+            )
+            self.manual_learning_queue = queue
+        return queue.capture(
+            chat_id,
+            item_id,
+            None,
+            customer_messages,
+            seller_reply,
+        )
 
 
 class IntentRouter:
