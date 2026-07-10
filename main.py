@@ -17,6 +17,8 @@ from utils.xianyu_utils import generate_mid, generate_uuid, trans_cookies, gener
 from XianyuAgent import XianyuReplyBot
 from context_manager import ChatContextManager
 from course_knowledge import CourseKnowledgeIndex
+from customer_service.factory import create_customer_service_repository
+from customer_service.message_guard import build_dedupe_key, extract_message_id
 
 
 class XianyuLive:
@@ -28,7 +30,9 @@ class XianyuLive:
         self.xianyu.session.cookies.update(self.cookies)  # 直接使用 session.cookies.update
         self.myid = self.cookies['unb']
         self.device_id = generate_device_id(self.myid)
-        self.context_manager = ChatContextManager()
+        chat_db_path = os.getenv("CHAT_DB_PATH", "data/chat_history.db")
+        self.context_manager = ChatContextManager(db_path=chat_db_path)
+        self.customer_service_repository = create_customer_service_repository(chat_db_path)
         
         # 心跳相关配置
         self.heartbeat_interval = int(os.getenv("HEARTBEAT_INTERVAL", "15"))  # 心跳间隔，默认15秒
@@ -1208,6 +1212,20 @@ class XianyuLive:
                 logger.debug("系统消息，跳过处理")
                 return
 
+            ext_json = message["1"]["10"].get("extJson", "")
+            message_id = extract_message_id(url_info, ext_json)
+            dedupe_key = build_dedupe_key(
+                message_id,
+                chat_id,
+                send_user_id,
+                item_id,
+                create_time,
+                send_message,
+            )
+            if not self.customer_service_repository.claim_message(dedupe_key, chat_id):
+                logger.info(f"跳过重复聊天消息: {dedupe_key}")
+                return
+
             is_paid_customer = self.has_paid_order(send_user_id, item_id)
             if is_paid_customer:
                 logger.info(f"检测到已购用户售后咨询: user_id={send_user_id}, item_id={item_id}, chat_id={chat_id}")
@@ -1246,7 +1264,9 @@ class XianyuLive:
                 send_message,
                 item_description,
                 context=context,
-                after_sale=is_paid_customer
+                after_sale=is_paid_customer,
+                chat_id=chat_id,
+                item_id=item_id,
             )
             
             # 检查是否需要回复

@@ -5,6 +5,9 @@ import os
 from openai import OpenAI
 from loguru import logger
 
+from customer_service.factory import create_customer_service_orchestrator
+from customer_service.models import ReplyRequest
+
 
 class XianyuReplyBot:
     def __init__(self):
@@ -17,6 +20,11 @@ class XianyuReplyBot:
         self._init_agents()
         self.router = IntentRouter(self.agents['classify'])
         self.last_intent = None  # 记录最后一次意图
+        self.last_decision = None
+        self.agent_v2_enabled = os.getenv("AGENT_V2_ENABLED", "False").lower() == "true"
+        self.customer_service_orchestrator = None
+        if self.agent_v2_enabled:
+            self.customer_service_orchestrator = create_customer_service_orchestrator(self.client)
 
 
     def _init_agents(self):
@@ -76,8 +84,32 @@ class XianyuReplyBot:
         user_assistant_msgs = [msg for msg in context if msg['role'] in ['user', 'assistant']]
         return "\n".join([f"{msg['role']}: {msg['content']}" for msg in user_assistant_msgs])
 
-    def generate_reply(self, user_msg: str, item_desc: str, context: List[Dict], after_sale: bool = False) -> str:
+    def generate_reply(
+        self,
+        user_msg: str,
+        item_desc: str,
+        context: List[Dict],
+        after_sale: bool = False,
+        chat_id: str = "",
+        item_id: str = "",
+        course_key: str = None,
+    ) -> str:
         """生成回复主流程"""
+        if getattr(self, "agent_v2_enabled", False):
+            request = ReplyRequest(
+                user_msg=user_msg,
+                item_desc=item_desc,
+                context=context,
+                after_sale=after_sale,
+                chat_id=chat_id,
+                item_id=item_id,
+                course_key=course_key,
+            )
+            decision = self.customer_service_orchestrator.generate(request)
+            self.last_intent = decision.signal.value
+            self.last_decision = decision
+            return self._safe_filter(decision.customer_text())
+
         # 记录用户消息
         # logger.debug(f'用户所发消息: {user_msg}')
         

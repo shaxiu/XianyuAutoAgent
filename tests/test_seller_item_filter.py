@@ -26,13 +26,14 @@ class FakeBot:
         self.calls = []
         self.last_intent = "default"
 
-    def generate_reply(self, message, item_description, context=None, after_sale=False):
+    def generate_reply(self, message, item_description, context=None, after_sale=False, **kwargs):
         self.calls.append(
             {
                 "message": message,
                 "item_description": item_description,
                 "context": context,
                 "after_sale": after_sale,
+                **kwargs,
             }
         )
         return "自动回复"
@@ -82,6 +83,11 @@ class SellerItemFilterTest(unittest.IsolatedAsyncioTestCase):
         live.after_payment_image_height = 900
         live.sent_payment_followups = set()
         live.context_manager = FakeContextManager()
+        live.customer_service_repository = type(
+            "AlwaysClaimRepository",
+            (),
+            {"claim_message": lambda self, dedupe_key, chat_id: True},
+        )()
         live.is_price_related_question = lambda message: False
         live.append_course_knowledge_to_description = lambda desc, question, context_text="": desc
         live.append_item_reply_examples_to_description = lambda desc, item_id, question: desc
