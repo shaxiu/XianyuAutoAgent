@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -482,6 +483,102 @@ class MemoryRepository:
                 )
                 return True
 
+    def search_active_memories(
+        self,
+        item_id: str,
+        course_key: Optional[str],
+        query: str,
+        question_type: Optional[str] = None,
+        limit: int = 20,
+        now: datetime = None,
+    ) -> List[AgentMemory]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT memories.*, fts.searchable_text
+                FROM agent_memories memories
+                LEFT JOIN agent_memories_fts fts
+                  ON CAST(fts.memory_id AS INTEGER) = memories.id
+                WHERE memories.status = 'active'
+                  AND (
+                    memories.expires_at IS NULL
+                    OR memories.expires_at > CURRENT_TIMESTAMP
+                  )
+                  AND (
+                    (memories.scope = 'item' AND memories.item_id = ?)
+                    OR (
+                        memories.scope = 'course'
+                        AND memories.course_key = ?
+                    )
+                    OR memories.scope = 'global'
+                  )
+                """,
+                (item_id, course_key),
+            ).fetchall()
+
+        terms = self._search_terms(query)
+        current = self._database_datetime(now or datetime.utcnow())
+        scored = []
+        for row in rows:
+            memory = self._row_to_memory(row)
+            if memory.scope == "item":
+                score = 30
+            elif memory.scope == "course":
+                score = 20
+            else:
+                score = 10
+            if question_type and memory.question_type == question_type:
+                score += 20
+            searchable = str(row["searchable_text"] or "").lower()
+            score += sum(5 for term in terms if term in searchable)
+            try:
+                updated_at = datetime.fromisoformat(memory.updated_at)
+            except (TypeError, ValueError):
+                updated_at = None
+            if updated_at is not None:
+                age = current - self._database_datetime(updated_at)
+                if timedelta(0) <= age <= timedelta(days=90):
+                    score += 3
+            scored.append((score, memory.updated_at or "", memory.id or 0, memory))
+
+        scored.sort(key=lambda entry: entry[:3], reverse=True)
+        return [entry[3] for entry in scored[: int(limit)]]
+
+    def record_usage(
+        self,
+        memory_ids: List[int],
+        chat_id: str,
+        reply_audit_id: Optional[int],
+    ) -> int:
+        unique_ids = list(dict.fromkeys(int(memory_id) for memory_id in memory_ids))
+        if not unique_ids:
+            return 0
+        with self._connection() as connection:
+            with connection:
+                for memory_id in unique_ids:
+                    cursor = connection.execute(
+                        """
+                        UPDATE agent_memories
+                        SET usage_count = usage_count + 1,
+                            last_used_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (memory_id,),
+                    )
+                    if cursor.rowcount != 1:
+                        raise ValueError("unknown memory ID: {}".format(memory_id))
+                    connection.execute(
+                        """
+                        INSERT INTO memory_usage (
+                            memory_id,
+                            chat_id,
+                            reply_audit_id
+                        ) VALUES (?, ?, ?)
+                        """,
+                        (memory_id, chat_id, reply_audit_id),
+                    )
+        return len(unique_ids)
+
     def _validate_memory(self, memory: AgentMemory) -> None:
         if not isinstance(memory, AgentMemory):
             raise ValueError("memory must be an AgentMemory")
@@ -571,6 +668,29 @@ class MemoryRepository:
             sep=" ",
             timespec="microseconds",
         )
+
+    @staticmethod
+    def _search_terms(query: str) -> List[str]:
+        raw = str(query or "").lower()
+        terms = set(re.findall(r"[a-z0-9_]{2,}", raw))
+        stop_terms = {
+            "这个",
+            "那个",
+            "这套",
+            "可以",
+            "怎么",
+            "什么",
+            "有没有",
+        }
+        for sequence in re.findall(r"[\u4e00-\u9fff]{2,}", raw):
+            if sequence not in stop_terms:
+                terms.add(sequence)
+            for size in range(2, min(4, len(sequence)) + 1):
+                for index in range(len(sequence) - size + 1):
+                    term = sequence[index:index + size]
+                    if term not in stop_terms:
+                        terms.add(term)
+        return sorted(terms, key=lambda term: (-len(term), term))[:30]
 
     @staticmethod
     def _row_to_memory(row: sqlite3.Row) -> AgentMemory:

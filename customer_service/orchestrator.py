@@ -22,10 +22,17 @@ PROMPT_VERSION = "agent-v2-2026-07-10"
 
 
 class CustomerServiceOrchestrator:
-    def __init__(self, repository: Any, planner: Any, evidence_provider: Any) -> None:
+    def __init__(
+        self,
+        repository: Any,
+        planner: Any,
+        evidence_provider: Any,
+        memory_repository: Any = None,
+    ) -> None:
         self.repository = repository
         self.planner = planner
         self.evidence_provider = evidence_provider
+        self.memory_repository = memory_repository
 
     def generate(self, request: ReplyRequest) -> ReplyDecision:
         state = self.repository.load_state(request.chat_id, request.item_id)
@@ -163,7 +170,7 @@ class CustomerServiceOrchestrator:
             state.last_cta_at = datetime.now(timezone.utc).isoformat()
 
         self.repository.save_state(state)
-        self.repository.record_audit(
+        audit_id = self.repository.record_audit(
             chat_id=request.chat_id,
             item_id=request.item_id,
             prompt_version=PROMPT_VERSION,
@@ -175,6 +182,12 @@ class CustomerServiceOrchestrator:
             model_attempts=model_attempts,
             fallback_reason=fallback_reason,
         )
+        if self.memory_repository is not None and decision.memory_ids:
+            self.memory_repository.record_usage(
+                decision.memory_ids,
+                request.chat_id,
+                audit_id,
+            )
         return decision
 
     def _planner_attempts(self) -> int:
