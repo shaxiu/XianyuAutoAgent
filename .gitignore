@@ -51,4 +51,7 @@ htmlcov/
 .tox/
 .nox/
 .hypothesis/
-.coverage.* 
+.coverage.*
+
+# Superpowers isolated worktrees
+.worktrees/
