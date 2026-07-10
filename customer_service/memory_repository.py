@@ -1,0 +1,398 @@
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from typing import Any, Dict, Iterator, List, Optional
+
+from customer_service.database import DatabasePath, connect_database
+from customer_service.memory_models import AgentMemory
+
+
+class MemoryRepository:
+    VALID_SCOPES = {"item", "course", "global"}
+    VALID_STATUSES = {"active", "pending", "disabled"}
+    VALID_VOLATILITIES = {"stable", "time_sensitive"}
+    VALID_MEMORY_KINDS = {"fact", "strategy", "reference_reply", "style"}
+
+    UPDATE_COLUMNS = {
+        "course_key": "course_key",
+        "item_id": "item_id",
+        "source_chat_id": "source_chat_id",
+        "source_customer_messages": "source_customer_messages_json",
+        "source_seller_reply": "source_seller_reply",
+        "question_type": "question_type",
+        "memory_kind": "memory_kind",
+        "facts": "facts_json",
+        "unknowns": "unknowns_json",
+        "conditions": "conditions_json",
+        "strategy": "strategy",
+        "reference_reply": "reference_reply",
+        "scope": "scope",
+        "volatility": "volatility",
+        "status": "status",
+        "confidence": "confidence",
+        "expires_at": "expires_at",
+    }
+    JSON_FIELDS = {
+        "source_customer_messages",
+        "facts",
+        "unknowns",
+        "conditions",
+    }
+
+    def __init__(self, db_path: DatabasePath = "data/chat_history.db") -> None:
+        self.db_path = db_path
+        self._initialize_tables()
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        with closing(connect_database(self.db_path)) as connection:
+            yield connection
+
+    def _initialize_tables(self) -> None:
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS agent_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_key TEXT,
+                item_id TEXT NOT NULL,
+                source_chat_id TEXT NOT NULL,
+                source_customer_messages_json TEXT NOT NULL,
+                source_seller_reply TEXT NOT NULL,
+                question_type TEXT NOT NULL,
+                memory_kind TEXT NOT NULL,
+                facts_json TEXT NOT NULL,
+                unknowns_json TEXT NOT NULL,
+                conditions_json TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                reference_reply TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                volatility TEXT NOT NULL,
+                status TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                expires_at DATETIME,
+                usage_count INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                last_used_at DATETIME
+            )
+            """,
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS agent_memories_fts USING fts5(
+                memory_id UNINDEXED,
+                searchable_text,
+                tokenize='unicode61'
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS manual_learning_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                course_key TEXT,
+                customer_messages_json TEXT NOT NULL,
+                seller_fragments_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'collecting',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS memory_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id INTEGER NOT NULL,
+                chat_id TEXT NOT NULL,
+                reply_audit_id INTEGER,
+                used_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(memory_id) REFERENCES agent_memories(id)
+            )
+            """,
+        )
+        with self._connection() as connection:
+            with connection:
+                for statement in statements:
+                    connection.execute(statement)
+
+    def insert_memory(self, memory: AgentMemory) -> int:
+        self._validate_memory(memory)
+        with self._connection() as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO agent_memories (
+                        course_key,
+                        item_id,
+                        source_chat_id,
+                        source_customer_messages_json,
+                        source_seller_reply,
+                        question_type,
+                        memory_kind,
+                        facts_json,
+                        unknowns_json,
+                        conditions_json,
+                        strategy,
+                        reference_reply,
+                        scope,
+                        volatility,
+                        status,
+                        confidence,
+                        expires_at,
+                        usage_count,
+                        last_used_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    self._memory_values(memory),
+                )
+                memory_id = int(cursor.lastrowid)
+                self._replace_fts(connection, memory_id, memory)
+        return memory_id
+
+    def get_memory(self, memory_id: int) -> Optional[AgentMemory]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_memories WHERE id = ?",
+                (memory_id,),
+            ).fetchone()
+        return self._row_to_memory(row) if row is not None else None
+
+    def list_memories(
+        self,
+        query: str = "",
+        status: str = None,
+        course_key: str = None,
+        item_id: str = None,
+        question_type: str = None,
+        scope: str = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[AgentMemory]:
+        conditions = []
+        parameters: List[Any] = []
+        join = ""
+        if query:
+            join = (
+                " JOIN agent_memories_fts fts"
+                " ON CAST(fts.memory_id AS INTEGER) = memories.id"
+            )
+            conditions.append("fts.searchable_text LIKE ?")
+            parameters.append("%{}%".format(query))
+        for column, value in (
+            ("status", status),
+            ("course_key", course_key),
+            ("item_id", item_id),
+            ("question_type", question_type),
+            ("scope", scope),
+        ):
+            if value is not None:
+                conditions.append("memories.{} = ?".format(column))
+                parameters.append(value)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        parameters.extend((int(limit), int(offset)))
+        sql = (
+            "SELECT memories.* FROM agent_memories memories"
+            + join
+            + where
+            + " ORDER BY memories.updated_at DESC, memories.id DESC LIMIT ? OFFSET ?"
+        )
+        with self._connection() as connection:
+            rows = connection.execute(sql, parameters).fetchall()
+        return [self._row_to_memory(row) for row in rows]
+
+    def update_memory(self, memory_id: int, **updates: Any) -> bool:
+        if not updates:
+            return False
+        unknown_fields = set(updates) - set(self.UPDATE_COLUMNS)
+        if unknown_fields:
+            raise ValueError("unsupported memory fields: {}".format(sorted(unknown_fields)))
+        current = self.get_memory(memory_id)
+        if current is None:
+            return False
+        candidate = replace(current, **updates)
+        self._validate_memory(candidate)
+
+        assignments = []
+        values = []
+        for field_name, value in updates.items():
+            assignments.append("{} = ?".format(self.UPDATE_COLUMNS[field_name]))
+            if field_name in self.JSON_FIELDS:
+                value = json.dumps(value, ensure_ascii=False)
+            values.append(value)
+        assignments.append("updated_at = CURRENT_TIMESTAMP")
+        values.append(memory_id)
+
+        with self._connection() as connection:
+            with connection:
+                cursor = connection.execute(
+                    "UPDATE agent_memories SET {} WHERE id = ?".format(
+                        ", ".join(assignments)
+                    ),
+                    values,
+                )
+                if cursor.rowcount != 1:
+                    return False
+                self._replace_fts(connection, memory_id, candidate)
+        return True
+
+    def set_status(self, memory_id: int, status: str) -> bool:
+        self._validate_choice("status", status, self.VALID_STATUSES)
+        return self.update_memory(memory_id, status=status)
+
+    def delete_memory(self, memory_id: int) -> bool:
+        with self._connection() as connection:
+            with connection:
+                connection.execute(
+                    "DELETE FROM memory_usage WHERE memory_id = ?",
+                    (memory_id,),
+                )
+                connection.execute(
+                    "DELETE FROM agent_memories_fts WHERE memory_id = ?",
+                    (str(memory_id),),
+                )
+                cursor = connection.execute(
+                    "DELETE FROM agent_memories WHERE id = ?",
+                    (memory_id,),
+                )
+                return cursor.rowcount == 1
+
+    def find_active_conflicts(
+        self,
+        course_key: Optional[str],
+        question_type: str,
+        facts: Dict[str, Any],
+    ) -> List[AgentMemory]:
+        if not facts:
+            return []
+        if course_key is None:
+            course_condition = "course_key IS NULL"
+            parameters = [question_type]
+        else:
+            course_condition = "course_key = ?"
+            parameters = [course_key, question_type]
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM agent_memories
+                WHERE {}
+                  AND question_type = ?
+                  AND status = 'active'
+                ORDER BY updated_at DESC, id DESC
+                """.format(course_condition),
+                parameters,
+            ).fetchall()
+
+        conflicts = []
+        for row in rows:
+            memory = self._row_to_memory(row)
+            if any(
+                key in memory.facts and memory.facts[key] != value
+                for key, value in facts.items()
+            ):
+                conflicts.append(memory)
+        return conflicts
+
+    def _validate_memory(self, memory: AgentMemory) -> None:
+        if not isinstance(memory, AgentMemory):
+            raise ValueError("memory must be an AgentMemory")
+        self._validate_choice("scope", memory.scope, self.VALID_SCOPES)
+        self._validate_choice("status", memory.status, self.VALID_STATUSES)
+        self._validate_choice(
+            "volatility",
+            memory.volatility,
+            self.VALID_VOLATILITIES,
+        )
+        self._validate_choice(
+            "memory_kind",
+            memory.memory_kind,
+            self.VALID_MEMORY_KINDS,
+        )
+
+    @staticmethod
+    def _validate_choice(field_name: str, value: str, allowed: set) -> None:
+        if value not in allowed:
+            raise ValueError(
+                "invalid {}: {!r}; allowed: {}".format(
+                    field_name,
+                    value,
+                    sorted(allowed),
+                )
+            )
+
+    def _memory_values(self, memory: AgentMemory) -> tuple:
+        return (
+            memory.course_key,
+            memory.item_id,
+            memory.source_chat_id,
+            json.dumps(memory.source_customer_messages, ensure_ascii=False),
+            memory.source_seller_reply,
+            memory.question_type,
+            memory.memory_kind,
+            json.dumps(memory.facts, ensure_ascii=False),
+            json.dumps(memory.unknowns, ensure_ascii=False),
+            json.dumps(memory.conditions, ensure_ascii=False),
+            memory.strategy,
+            memory.reference_reply,
+            memory.scope,
+            memory.volatility,
+            memory.status,
+            memory.confidence,
+            memory.expires_at,
+            memory.usage_count,
+            memory.last_used_at,
+        )
+
+    def _replace_fts(
+        self,
+        connection: sqlite3.Connection,
+        memory_id: int,
+        memory: AgentMemory,
+    ) -> None:
+        connection.execute(
+            "DELETE FROM agent_memories_fts WHERE memory_id = ?",
+            (str(memory_id),),
+        )
+        searchable_text = "\n".join([
+            memory.question_type,
+            " ".join(memory.source_customer_messages),
+            json.dumps(memory.facts, ensure_ascii=False),
+            json.dumps(memory.unknowns, ensure_ascii=False),
+            json.dumps(memory.conditions, ensure_ascii=False),
+            memory.strategy,
+            memory.reference_reply,
+        ])
+        connection.execute(
+            """
+            INSERT INTO agent_memories_fts (memory_id, searchable_text)
+            VALUES (?, ?)
+            """,
+            (str(memory_id), searchable_text),
+        )
+
+    @staticmethod
+    def _row_to_memory(row: sqlite3.Row) -> AgentMemory:
+        return AgentMemory(
+            id=int(row["id"]),
+            course_key=row["course_key"],
+            item_id=row["item_id"],
+            source_chat_id=row["source_chat_id"],
+            source_customer_messages=json.loads(row["source_customer_messages_json"]),
+            source_seller_reply=row["source_seller_reply"],
+            question_type=row["question_type"],
+            memory_kind=row["memory_kind"],
+            facts=json.loads(row["facts_json"]),
+            unknowns=json.loads(row["unknowns_json"]),
+            conditions=json.loads(row["conditions_json"]),
+            strategy=row["strategy"],
+            reference_reply=row["reference_reply"],
+            scope=row["scope"],
+            volatility=row["volatility"],
+            status=row["status"],
+            confidence=float(row["confidence"]),
+            expires_at=row["expires_at"],
+            usage_count=int(row["usage_count"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            last_used_at=row["last_used_at"],
+        )
