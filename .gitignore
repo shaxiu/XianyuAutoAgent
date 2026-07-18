@@ -51,4 +51,19 @@ htmlcov/
 .tox/
 .nox/
 .hypothesis/
-.coverage.* 
+.coverage.*
+
+# Local environment and credential backups
+.env.backup*
+.notify.env
+
+# Runtime data and local tooling state
+data/
+backups/
+prompts/backups/
+.venv-native/
+.hermes/
+
+# Ad-hoc file backups
+*.backup.*
+*.bak-*
