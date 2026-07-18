@@ -6,6 +6,8 @@ from loguru import logger
 
 
 class XianyuReplyBot:
+    FIRST_REPLY_NOTICE = "这是给瓶子说和叔叔不约用的浏览器脚本，带售后"
+
     def __init__(self):
         # 初始化OpenAI客户端
         self.client = OpenAI(
@@ -62,15 +64,27 @@ class XianyuReplyBot:
             raise
 
     def _safe_filter(self, text: str) -> str:
-        """安全过滤模块"""
-        blocked_phrases = ["微信", "QQ", "支付宝", "银行卡", "线下"]
-        return "[安全提醒]请通过平台沟通" if any(p in text for p in blocked_phrases) else text
+        """安全过滤模块：修正容易误导买家的固定旧话术。"""
+        text = str(text or "")
+        replacements = {
+            "本商品是正版脚本，带有完整售后功能，": "",
+            "本商品是正版脚本，带有完整售后功能": self.FIRST_REPLY_NOTICE,
+            "这是正版网页脚本，支持瓶子说和叔叔不约，带完整售后": self.FIRST_REPLY_NOTICE,
+            "正版饮茶网页脚本": "给瓶子说和叔叔不约用的浏览器脚本",
+            "正版饮茶脚本": "给瓶子说和叔叔不约用的浏览器脚本",
+            "饮茶网页脚本": "给瓶子说和叔叔不约用的浏览器脚本",
+            "饮茶网站": "瓶子说页面",
+            "完整售后功能": "售后",
+            "完整售后": "售后",
+        }
+        for old, new in replacements.items():
+            text = text.replace(old, new)
+        return text
 
     def format_history(self, context: List[Dict]) -> str:
-        """格式化对话历史，返回完整的对话记录"""
-        # 过滤掉系统消息，只保留用户和助手的对话
-        user_assistant_msgs = [msg for msg in context if msg['role'] in ['user', 'assistant']]
-        return "\n".join([f"{msg['role']}: {msg['content']}" for msg in user_assistant_msgs])
+        """格式化对话历史，返回完整的对话记录。保留系统边界，供 AI 判断交易状态。"""
+        useful_msgs = [msg for msg in context if msg.get('role') in ['user', 'assistant', 'system']]
+        return "\n".join([f"{msg['role']}: {msg['content']}" for msg in useful_msgs])
 
     def generate_reply(self, user_msg: str, item_desc: str, context: List[Dict]) -> str:
         """生成回复主流程"""
@@ -108,12 +122,41 @@ class XianyuReplyBot:
         logger.info(f'议价次数: {bargain_count}')
 
         # 4. 生成回复
-        return agent.generate(
+        reply = agent.generate(
             user_msg=user_msg,
             item_desc=item_desc,
             context=formatted_context,
             bargain_count=bargain_count
         )
+        if not isinstance(reply, str):
+            reply = "" if reply is None else str(reply)
+        reply = reply.strip()
+        if not reply:
+            fallback_reply = self._local_fallback_reply(user_msg, detected_intent)
+            logger.warning(f"模型返回空回复，使用本地兜底: intent={detected_intent}, fallback={fallback_reply}")
+            return self._with_first_reply_notice(fallback_reply, context)
+        return self._with_first_reply_notice(reply, context)
+
+    def _with_first_reply_notice(self, reply: str, context: List[Dict]) -> str:
+        """客户首次收到 AI 回复时，强制加上正版和售后说明。"""
+        if not self._is_first_assistant_reply(context):
+            return reply
+        if reply.strip() == "-":
+            return reply
+        if self.FIRST_REPLY_NOTICE in reply:
+            return reply
+        return f"{self.FIRST_REPLY_NOTICE}，{reply}"
+
+    def _is_first_assistant_reply(self, context: List[Dict]) -> bool:
+        return not any(msg.get('role') == 'assistant' for msg in context or [])
+
+    def _local_fallback_reply(self, user_msg: str, detected_intent: str) -> str:
+        """模型返回空内容时使用极简兜底，避免给买家发送空消息。"""
+        if detected_intent == 'tech':
+            return "发截图或运行日志给我，我帮你看"
+        if detected_intent == 'price':
+            return "按商品页拍下，付款后按提示确认再发"
+        return "可以的，你具体想了解哪块"
     
     def _extract_bargain_count(self, context: List[Dict]) -> int:
         """
@@ -149,53 +192,23 @@ class IntentRouter:
     """意图路由决策器"""
 
     def __init__(self, classify_agent):
-        self.rules = {
-            'tech': {  # 技术类优先判定
-                'keywords': ['参数', '规格', '型号', '连接', '对比'],
-                'patterns': [
-                    r'和.+比'             
-                ]
-            },
-            'price': {
-                'keywords': ['便宜', '价', '砍价', '少点'],
-                'patterns': [r'\d+元', r'能少\d+']
-            }
-        }
         self.classify_agent = classify_agent
 
     def detect(self, user_msg: str, item_desc, context) -> str:
-        """三级路由策略（技术优先）"""
-        text_clean = re.sub(r'[^\w\u4e00-\u9fa5]', '', user_msg)
-        
-        # 1. 技术类关键词优先检查
-        if any(kw in text_clean for kw in self.rules['tech']['keywords']):
-            # logger.debug(f"技术类关键词匹配: {[kw for kw in self.rules['tech']['keywords'] if kw in text_clean]}")
-            return 'tech'
-            
-        # 2. 技术类正则优先检查
-        for pattern in self.rules['tech']['patterns']:
-            if re.search(pattern, text_clean):
-                # logger.debug(f"技术类正则匹配: {pattern}")
-                return 'tech'
+        """AI 优先意图分类。代码不再用业务关键词抢路由。"""
+        if not str(user_msg or "").strip():
+            return 'no_reply'
 
-        # 3. 价格类检查
-        for intent in ['price']:
-            if any(kw in text_clean for kw in self.rules[intent]['keywords']):
-                # logger.debug(f"价格类关键词匹配: {[kw for kw in self.rules[intent]['keywords'] if kw in text_clean]}")
-                return intent
-            
-            for pattern in self.rules[intent]['patterns']:
-                if re.search(pattern, text_clean):
-                    # logger.debug(f"价格类正则匹配: {pattern}")
-                    return intent
-        
-        # 4. 大模型兜底
-        # logger.debug("使用大模型进行意图分类")
-        return self.classify_agent.generate(
+        detected = self.classify_agent.generate(
             user_msg=user_msg,
             item_desc=item_desc,
             context=context
         )
+        detected = str(detected or "").strip()
+        if detected in {'price', 'tech', 'default', 'no_reply'}:
+            return detected
+        logger.warning(f"意图分类返回异常: {detected}，回退 default")
+        return 'default'
 
 
 class BaseAgent:
@@ -205,6 +218,20 @@ class BaseAgent:
         self.client = client
         self.system_prompt = system_prompt
         self.safety_filter = safety_filter
+
+    def _chat_completion_create(self, messages: List[Dict], temperature: float = 0.4, **kwargs):
+        request = {
+            "model": os.getenv("MODEL_NAME", "qwen-max"),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": int(os.getenv("MODEL_MAX_TOKENS", "500")),
+            "top_p": float(os.getenv("MODEL_TOP_P", "0.8")),
+        }
+        reasoning_effort = os.getenv("REASONING_EFFORT") or os.getenv("OPENAI_REASONING_EFFORT")
+        if reasoning_effort:
+            request["reasoning_effort"] = reasoning_effort
+        request.update(kwargs)
+        return self.client.chat.completions.create(**request)
 
     def generate(self, user_msg: str, item_desc: str, context: str, bargain_count: int = 0) -> str:
         """生成回复模板方法"""
@@ -221,14 +248,12 @@ class BaseAgent:
 
     def _call_llm(self, messages: List[Dict], temperature: float = 0.4) -> str:
         """调用大模型"""
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
-            temperature=temperature,
-            max_tokens=500,
-            top_p=0.8
-        )
+        response = self._chat_completion_create(messages, temperature=temperature)
         return response.choices[0].message.content
+
+    def _fallback_empty_reply(self, user_msg: str) -> str:
+        """模型只返回推理内容或空内容时的确定性兜底。"""
+        return "我这边可以处理，你把具体问题发我"
 
 
 class PriceAgent(BaseAgent):
@@ -240,14 +265,12 @@ class PriceAgent(BaseAgent):
         messages = self._build_messages(user_msg, item_desc, context)
         messages[0]['content'] += f"\n▲当前议价轮次：{bargain_count}"
 
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
-            temperature=dynamic_temp,
-            max_tokens=500,
-            top_p=0.8
-        )
-        return self.safety_filter(response.choices[0].message.content)
+        response = self._chat_completion_create(messages, temperature=dynamic_temp)
+        content = response.choices[0].message.content or ""
+        if not content.strip():
+            logger.warning("价格 Agent 模型返回空回复，使用本地兜底")
+            content = self._fallback_empty_reply(user_msg)
+        return self.safety_filter(content)
 
     def _calc_temperature(self, bargain_count: int) -> float:
         """动态温度策略"""
@@ -261,18 +284,25 @@ class TechAgent(BaseAgent):
         messages = self._build_messages(user_msg, item_desc, context)
         # messages[0]['content'] += "\n▲知识库：\n" + self._fetch_tech_specs()
 
-        response = self.client.chat.completions.create(
-            model=os.getenv("MODEL_NAME", "qwen-max"),
-            messages=messages,
+        response = self._chat_completion_create(
+            messages,
             temperature=0.4,
-            max_tokens=500,
-            top_p=0.8,
-            extra_body={
-                "enable_search": True,
-            }
+            extra_body={"enable_search": True},
         )
 
-        return self.safety_filter(response.choices[0].message.content)
+        content = response.choices[0].message.content or ""
+        if not content.strip():
+            logger.warning("技术 Agent 模型返回空回复，使用本地兜底")
+            content = self._fallback_empty_reply(user_msg)
+        return self.safety_filter(content)
+
+    def _fallback_empty_reply(self, user_msg: str) -> str:
+        text_clean = re.sub(r'[^\w\u4e00-\u9fa5]', '', user_msg or '').lower()
+        if any(keyword in text_clean for keyword in ['苹果', 'iphone', 'ios', 'appstore']):
+            return "可以用，苹果去App Store下载Via浏览器，再用Via打开链接装插件"
+        if any(keyword in text_clean for keyword in ['安装', '浏览器', 'via', '插件', '脚本', '下载']):
+            return "用Via浏览器打开安装链接装插件，装好回瓶子说页面会看到助手"
+        return "发截图或高级功能里的运行日志给我，我帮你看"
 
 
     # def _fetch_tech_specs(self) -> str:

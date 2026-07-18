@@ -28,7 +28,34 @@ class XianyuApis:
             'sec-fetch-site': 'same-site',
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
         })
-        
+
+    def request_timeout(self):
+        """API 请求超时时间，避免网络抖动长期占用 token 刷新流程。"""
+        try:
+            return float(os.getenv("XIANYU_API_TIMEOUT_SECONDS", "12"))
+        except ValueError:
+            return 12.0
+
+    def token_max_retries(self):
+        """Token API 临时失败重试次数。"""
+        try:
+            return max(1, int(os.getenv("XIANYU_TOKEN_API_RETRIES", "3")))
+        except ValueError:
+            return 3
+
+    def haslogin_recovery_enabled(self):
+        value = os.getenv("XIANYU_ENABLE_HASLOGIN_RECOVERY", "false").lower()
+        return value in {"1", "true", "yes", "on"}
+
+    def runtime_cookie_env_write_enabled(self):
+        """运行时 Cookie 写回 .env 开关。
+
+        默认交给 Chrome CK 守护器写入完整 Cookie，避免容器内 API 请求得到的
+        局部 Set-Cookie 覆盖浏览器里的完整登录态。
+        """
+        value = os.getenv("DISABLE_RUNTIME_COOKIE_ENV_WRITE", "true").lower()
+        return value not in {"1", "true", "yes", "on"}
+
     def clear_duplicate_cookies(self):
         """清理重复的cookies"""
         # 创建一个新的CookieJar
@@ -50,12 +77,16 @@ class XianyuApis:
         # 替换session的cookies
         self.session.cookies = new_jar
         
-        # 更新完cookies后，更新.env文件
+        # 更新完cookies后，按配置决定是否写回.env文件
         self.update_env_cookies()
         
     def update_env_cookies(self):
         """更新.env文件中的COOKIES_STR"""
         try:
+            if not self.runtime_cookie_env_write_enabled():
+                logger.debug("运行时 Cookie 写回 .env 已关闭，完整 CK 由 Chrome 守护器维护")
+                return
+
             # 获取当前cookies的字符串形式
             cookie_str = '; '.join([f"{cookie.name}={cookie.value}" for cookie in self.session.cookies])
             
@@ -119,7 +150,7 @@ class XianyuApis:
                 'deviceId': self.session.cookies.get('cna', '')
             }
             
-            response = self.session.post(url, params=params, data=data)
+            response = self.session.post(url, params=params, data=data, timeout=self.request_timeout())
             res_json = response.json()
             
             if res_json.get('content', {}).get('success'):
@@ -137,18 +168,18 @@ class XianyuApis:
             time.sleep(0.5)
             return self.hasLogin(retry_count + 1)
 
-    def get_token(self, device_id, retry_count=0):
-        if retry_count >= 2:  # 最多重试3次
-            logger.warning("获取token失败，尝试重新登陆")
-            # 尝试通过hasLogin重新登录
-            if self.hasLogin():
-                logger.info("重新登录成功，重新尝试获取token")
-                return self.get_token(device_id, 0)  # 重置重试次数
-            else:
-                logger.error("重新登录失败，Cookie已失效")
-                logger.error("🔴 程序即将退出，请更新.env文件中的COOKIES_STR后重新启动")
-                sys.exit(1)  # 直接退出程序
+    def recover_token_via_has_login(self, device_id):
+        if not self.haslogin_recovery_enabled():
+            return {"error": "TOKEN_API_FAILED", "message": "Token API 多次返回业务失败"}
+        logger.warning("Token API 多次返回业务失败，检查登录状态")
+        if self.hasLogin():
+            logger.info("登录状态检查通过，重新尝试获取token")
+            return self.get_token(device_id, 0)
+        logger.error("登录状态检查失败，Cookie 登录态失效")
+        return {"error": "AUTH_LOGIN_REQUIRED", "message": "Cookie 登录态失效"}
 
+    def get_token(self, device_id, retry_count=0):
+        max_retries = self.token_max_retries()
         params = {
             'jsv': '2.7.2',
             'appKey': '34839810',
@@ -192,18 +223,30 @@ class XianyuApis:
         params['sign'] = sign
         
         try:
-            response = self.session.post('https://h5api.m.goofish.com/h5/mtop.taobao.idlemessage.pc.login.token/1.0/', headers=headers, params=params, data=data)
+            response = self.session.post(
+                'https://h5api.m.goofish.com/h5/mtop.taobao.idlemessage.pc.login.token/1.0/',
+                headers=headers,
+                params=params,
+                data=data,
+                timeout=self.request_timeout(),
+            )
             res_json = response.json()
             
             if isinstance(res_json, dict):
                 ret_value = res_json.get('ret', [])
                 # 检查ret是否包含成功信息
                 if not any('SUCCESS::调用成功' in ret for ret in ret_value):
-                    # 检测风控/限流错误
+                    # 检测风控/验证错误
                     error_msg = str(ret_value)
-                    if 'RGV587_ERROR' in error_msg or '被挤爆啦' in error_msg:
+                    if '被挤爆啦' in error_msg or '请稍后重试' in error_msg or '服务繁忙' in error_msg:
+                        logger.warning(f"Token API 限流或服务繁忙: {ret_value}")
+                        return {"error": "REMOTE_RATE_LIMIT", "ret": ret_value, "message": "Token API 限流或服务繁忙"}
+
+                    if 'RGV587_ERROR' in error_msg or 'FAIL_SYS_USER_VALIDATE' in error_msg:
                         logger.error(f"❌ 触发风控: {ret_value}")
                         logger.error("🔴 系统目前无法自动解决，请进入闲鱼网页版-点击消息-过滑块-复制最新的Cookie")
+                        if os.getenv("DISABLE_INTERACTIVE_COOKIE_PROMPT", "true").lower() == "true" or not sys.stdin.isatty():
+                            return {"error": "RGV587_ERROR", "ret": ret_value, "message": "触发风控，请更新COOKIES_STR"}
                         
                         # 获取用户输入的新Cookie
                         print("\n" + "="*50)
@@ -230,16 +273,18 @@ class XianyuApis:
                                 return self.get_token(device_id, 0)
                             except Exception as e:
                                 logger.error(f"Cookie解析失败: {e}")
-                                sys.exit(1)
+                                return {"error": "COOKIE_PARSE_FAILED", "message": str(e)}
                         else:
                             logger.info("用户取消输入，程序退出")
-                            sys.exit(1)
+                            return {"error": "AUTH_LOGIN_REQUIRED", "message": "用户取消输入"}
 
                     logger.warning(f"Token API调用失败，错误信息: {ret_value}")
                     # 处理响应中的Set-Cookie
                     if 'Set-Cookie' in response.headers:
                         logger.debug("检测到Set-Cookie，更新cookie")  # 降级为DEBUG并简化
                         self.clear_duplicate_cookies()
+                    if retry_count + 1 >= max_retries:
+                        return self.recover_token_via_has_login(device_id)
                     time.sleep(0.5)
                     return self.get_token(device_id, retry_count + 1)
                 else:
@@ -247,10 +292,14 @@ class XianyuApis:
                     return res_json
             else:
                 logger.error(f"Token API返回格式异常: {res_json}")
+                if retry_count + 1 >= max_retries:
+                    return {"error": "TOKEN_API_FORMAT_ERROR", "message": "Token API返回格式异常"}
                 return self.get_token(device_id, retry_count + 1)
                 
         except Exception as e:
             logger.error(f"Token API请求异常: {str(e)}")
+            if retry_count + 1 >= max_retries:
+                return {"error": "TRANSIENT_NETWORK_ERROR", "message": str(e)}
             time.sleep(0.5)
             return self.get_token(device_id, retry_count + 1)
 
@@ -290,7 +339,8 @@ class XianyuApis:
             response = self.session.post(
                 'https://h5api.m.goofish.com/h5/mtop.taobao.idle.pc.detail/1.0/', 
                 params=params, 
-                data=data
+                data=data,
+                timeout=self.request_timeout(),
             )
             
             res_json = response.json()
