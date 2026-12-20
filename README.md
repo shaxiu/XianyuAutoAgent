@@ -95,6 +95,63 @@ python main.py
 - `tech_prompt.txt`: 技术专家提示词
 - `default_prompt.txt`: 默认回复提示词
 
+### 离线导入商品信息（解决 RGV587 风控）
+
+若云服务器等环境请求商品详情接口时触发 `FAIL_SYS_USER_VALIDATE` / `RGV587_ERROR`，可使用 `tools/` 下的离线解析工具（仅依赖标准库，提供 Python 3 与 Go 两个版本），将商品信息提前写入 `data/chat_history.db`，机器人后续将直接读取本地缓存而不再触发接口风控。
+
+#### 1. 通过浏览器响应导入
+在浏览器打开商品详情页，通过 F12 -> Network 找到 `mtop.taobao.idle.pc.detail` 接口，复制其 Response 保存为 `resp.json`：
+
+```bash
+# Python 3 版
+python3 tools/fetch_item.py --item <商品ID> --from-json resp.json
+
+# Go 版
+go run tools/fetch_item.go -item <商品ID> -from-json resp.json
+```
+
+#### 2. 通过模板自己编写
+先导出最小可用 `itemDO` 模板 `item.json`，手动填写标题（`title`）、描述（`desc`）、价格（`soldPrice`）等字段后，再导入解析：
+
+```bash
+# Python 3 版：生成模板 -> 编辑 item.json -> 解析导入
+python3 tools/fetch_item.py --item <商品ID> --template --json item.json
+python3 tools/fetch_item.py --item <商品ID> --from-json item.json
+
+# Go 版：生成模板 -> 编辑 item.json -> 解析导入
+go run tools/fetch_item.go -item <商品ID> -template -json item.json
+go run tools/fetch_item.go -item <商品ID> -from-json item.json
+```
+
+#### 3. 导出 SQL 或直接写入数据库（可分开使用）
+
+- **导出为 `.sql` 文件**（适合本地生成后上传到服务器执行）：
+  ```bash
+  # Python 3 版 / Go 版均支持导出 SQL
+  python3 tools/fetch_item.py --item <商品ID> --from-json resp.json --sql item.sql
+  go run tools/fetch_item.go -item <商品ID> -from-json resp.json -sql item.sql
+
+  # 在服务器上将 item.sql 写入 data/chat_history.db（无需安装 sqlite3 CLI）
+  python3 -c 'import sqlite3; conn = sqlite3.connect("data/chat_history.db"); conn.executescript(open("item.sql", encoding="utf-8").read()); conn.commit()'
+  ```
+
+- **直接写入 SQLite 数据库**（Python 3 版支持 `--db` 参数直接入库）：
+  ```bash
+  python3 tools/fetch_item.py --item <商品ID> --from-json resp.json --db data/chat_history.db
+  ```
+
+#### 4. 完整参数说明（`--help`）
+
+| 参数 | Python 3 版 (`fetch_item.py`) | Go 版 (`fetch_item.go`) | 说明 |
+| --- | --- | --- | --- |
+| 商品 ID（必填） | `--item <ID>` 或位置参数 | `-item <ID>` 或位置参数 | 闲鱼商品 ID |
+| 从 JSON 导入 | `--from-json <path>` | `-from-json <path>` | 支持完整 MTOP 响应或纯 `itemDO` JSON（与 `--template` 二选一） |
+| 生成模板 | `--template` | `-template` | 输出最小可用 `itemDO` 模板 JSON（无需输入文件） |
+| 导出 JSON | `--json <path>` | `-json <path>` | 将格式化后的 `itemDO` 写入指定 JSON 文件 |
+| 导出 SQL | `--sql <path>` | `-sql <path>` | 将生成的 SQLite `UPSERT` 语句写入指定 `.sql` 文件 |
+| 直接入库 | `--db <path>` | 不支持 | 直接写入指定 SQLite 数据库（表不存在时自动创建） |
+| 查看帮助 | `-h` / `--help` | `-h` | 打印完整命令行帮助信息 |
+
 ## 🤝 参与贡献
 
 欢迎通过 Issue 提交建议或 PR 贡献代码，请遵循 [贡献指南](https://contributing.md/)
