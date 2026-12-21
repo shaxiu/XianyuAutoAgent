@@ -76,6 +76,40 @@ SIMULATE_HUMAN_TYPING=True/False #模拟人工回复延迟
 注意：默认使用的模型是通义千问，如需使用其他API，请自行修改.env文件中的模型地址和模型名称；
 COOKIES_STR自行在闲鱼网页端获取cookies(网页端F12打开控制台，选择Network，点击Fetch/XHR,点击一个请求，查看cookies)
 
+#### Cookie 异常通知
+
+Cookie 确认失效、触发滑块风控或缺少 `unb` 字段时，程序可以通过以下渠道通知。通知只包含账号 `unb`、异常原因和错误摘要，不会发送完整 Cookie、Token 或 Webhook 地址。
+
+在 `.env` 中按需配置，留空的渠道不会启用，多个渠道可同时使用：
+
+```dotenv
+# 企业微信群机器人 Webhook，例如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
+WECOM_BOT_WEBHOOK=
+
+# Bark 设备 Key（App 中复制），留空则不启用 Bark
+BARK_KEY=
+# Bark 服务地址，默认使用官方公有服务器；自建服务可改为对应地址
+BARK_SERVER=https://api.day.app
+# 自定义 Bark 分组，例如 闲鱼监控；留空则不指定分组
+BARK_GROUP=
+
+# 通用 Webhook，POST JSON：{"title": "...", "content": "..."}
+GENERIC_WEBHOOK_URL=
+
+# 通知冷却时间，默认 3600 秒；0 表示不限制发送频率
+NOTIFY_COOLDOWN_SECONDS=3600
+```
+
+Bark 通过 POST `{BARK_SERVER}/push` 推送，`BARK_SERVER` 留空时使用 `https://api.day.app`。旧版 `BARK_URL` 已不再读取，请改为分别配置 `BARK_KEY` 和 `BARK_SERVER`。
+
+通知状态默认保存在 `data/notification_state.json`，容器部署时 `./data` 已挂载，重启后冷却仍然有效。Token 成功刷新后会清除冷却状态，便于下次异常再次提醒。通知请求超时为 10 秒，发送失败只记录日志，不影响原有 Cookie 更新和退出流程。
+
+如需验证配置，可在项目根目录执行以下命令，向已配置的渠道发送一条测试通知：
+
+```bash
+python -c "from dotenv import load_dotenv; load_dotenv(); from requests import Session; from utils.notification import CookieIssueNotifier; CookieIssueNotifier(Session(), cooldown_seconds=0).notify('通知测试', '如果你收到这条消息，说明通知配置正确', '无需处理')"
+```
+
 4. 创建提示词文件prompts/*_prompt.txt（也可以直接将模板名称中的_example去掉），否则默认读取四个提示词模板中的内容
 ```
 

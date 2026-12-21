@@ -9,9 +9,9 @@ from typing import Any, Dict, List
 def trans_cookies(cookies_str: str) -> Dict[str, str]:
     """解析cookie字符串为字典"""
     cookies = {}
-    for cookie in cookies_str.split("; "):
+    for cookie in cookies_str.split(";"):
         try:
-            parts = cookie.split('=', 1)
+            parts = cookie.strip().split('=', 1)
             if len(parts) == 2:
                 cookies[parts[0]] = parts[1]
         except:

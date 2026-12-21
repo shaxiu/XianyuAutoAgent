@@ -6,6 +6,7 @@ import sys
 import requests
 from loguru import logger
 from utils.xianyu_utils import generate_sign
+from utils.notification import CookieIssueNotifier
 
 
 class XianyuApis:
@@ -28,7 +29,11 @@ class XianyuApis:
             'sec-fetch-site': 'same-site',
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
         })
-        
+        self.notifier = CookieIssueNotifier(self.session)
+
+    def notify_cookie_issue(self, reason, action, detail=''):
+        self.notifier.notify('闲鱼 Cookie 需要更新', reason, action, detail)
+
     def clear_duplicate_cookies(self):
         """清理重复的cookies"""
         # 创建一个新的CookieJar
@@ -145,8 +150,12 @@ class XianyuApis:
                 logger.info("重新登录成功，重新尝试获取token")
                 return self.get_token(device_id, 0)  # 重置重试次数
             else:
-                logger.error("重新登录失败，Cookie已失效")
-                logger.error("🔴 程序即将退出，请更新.env文件中的COOKIES_STR后重新启动")
+                logger.error("重新登录失败，Cookie可能已失效，或登录检查受到网络、服务端异常影响")
+                logger.error("🔴 程序即将退出，请检查网络并更新.env文件中的COOKIES_STR后重新启动")
+                self.notify_cookie_issue(
+                    '重新登录检查失败，Cookie 可能已失效，或网络、服务端暂时异常',
+                    '请检查网络；如仍失败，请更新 .env 中的 COOKIES_STR 后重启程序',
+                )
                 sys.exit(1)  # 直接退出程序
 
         params = {
@@ -204,7 +213,12 @@ class XianyuApis:
                     if 'RGV587_ERROR' in error_msg or '被挤爆啦' in error_msg:
                         logger.error(f"❌ 触发风控: {ret_value}")
                         logger.error("🔴 系统目前无法自动解决，请进入闲鱼网页版-点击消息-过滑块-复制最新的Cookie")
-                        
+                        self.notify_cookie_issue(
+                            '闲鱼接口触发风控，需要完成滑块验证并更新 Cookie',
+                            '进入闲鱼网页版，点击消息并完成滑块验证，然后复制最新 Cookie；容器部署请先准备好新 Cookie 再重启',
+                            error_msg,
+                        )
+
                         # 获取用户输入的新Cookie
                         print("\n" + "="*50)
                         new_cookie_str = input("请输入新的Cookie字符串 (复制浏览器中的完整cookie，直接回车则退出程序): ").strip()
