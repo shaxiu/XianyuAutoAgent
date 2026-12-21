@@ -39,6 +39,10 @@ logs/
 *.sqlite3
 *.sqlite
 
+# 通知冷却状态
+data/notification_state.json
+data/notification_state.json.tmp
+
 # 其他临时文件
 .DS_Store
 .idea/

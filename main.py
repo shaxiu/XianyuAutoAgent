@@ -23,6 +23,13 @@ class XianyuLive:
         self.cookies_str = cookies_str
         self.cookies = trans_cookies(cookies_str)
         self.xianyu.session.cookies.update(self.cookies)  # 直接使用 session.cookies.update
+        if not self.cookies.get('unb'):
+            logger.error("COOKIES_STR 缺少 unb 字段，请确认复制了完整且有效的 Cookie")
+            self.xianyu.notify_cookie_issue(
+                'COOKIES_STR 缺少 unb 字段，程序无法识别闲鱼账号',
+                '重新登录闲鱼网页版，复制包含 unb 的完整 Cookie 并更新 .env 后重启',
+            )
+            sys.exit(1)
         self.myid = self.cookies['unb']
         self.device_id = generate_device_id(self.myid)
         self.context_manager = ChatContextManager()
@@ -68,6 +75,7 @@ class XianyuLive:
                 new_token = token_result['data']['accessToken']
                 self.current_token = new_token
                 self.last_token_refresh_time = time.time()
+                self.xianyu.notifier.reset()
                 logger.info("Token刷新成功")
                 return new_token
             else:
