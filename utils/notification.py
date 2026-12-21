@@ -44,7 +44,6 @@ class CookieIssueNotifier:
         account = self.session.cookies.get('unb', '') or '未知'
         occurred_at = datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
         lines = [
-            title,
             f'账号：{account}',
             f'原因：{reason}',
             f'时间：{occurred_at}',
@@ -52,7 +51,8 @@ class CookieIssueNotifier:
         ]
         if detail:
             lines.append(f'错误详情：{detail[:500]}')
-        message = '\n'.join(lines)
+        body = '\n'.join(lines)
+        message = f'{title}\n{body}'
 
         sent_any = False
         for channel in channels:
@@ -60,7 +60,7 @@ class CookieIssueNotifier:
                 if channel == '企业微信':
                     self._send_wecom(message)
                 elif channel == 'Bark':
-                    self._send_bark(title, message)
+                    self._send_bark(title, body)
                 else:
                     self._send_generic(title, message)
                 sent_any = True
